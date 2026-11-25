@@ -10,8 +10,9 @@ const SET2 = Makie.to_colormap(:Set2_8)
 
 export plot_demo_velocity_rotation, plot_demo_alfven_wave,
        plot_demo_landau_damping, plot_demo_two_stream,
-       plot_demo_pcai, plot_demo_whistler_1d3v,
-       plot_demo_tearing_2d3v, plot_demo_orszag_tang_2d3v
+       plot_demo_pcai, plot_demo_time_reversal_convergence,
+       plot_demo_whistler_1d3v, plot_demo_tearing_2d3v,
+       plot_demo_orszag_tang_2d3v
 
 function _edges(v)
     n = length(v)
@@ -181,34 +182,78 @@ function plot_demo_pcai(res, output_png::String)
     return output_png
 end
 
+function plot_demo_time_reversal_convergence(res, output_png::String)
+    fig = Figure(size = (1260, 720), fontsize = 14)
+    markers = [:circle, :rect, :diamond, :utriangle]
+    colors = [SET2[1], SET2[2], SET2[3], SET2[4]]
+
+    for (row, flux) in enumerate((:central, :upwind))
+        flux_lbl = flux === :central ? "Central Flux (Fig. 3)" : "Upwind Flux (Fig. 4)"
+        specs = (
+            (:err_fe, :ord_fe, L"$f_e$ $L_2$ Error"),
+            (:err_E,  :ord_E,  L"$\mathbf{E}$ $L_2$ Error"),
+            (:err_B,  :ord_B,  L"$\mathbf{B}$ $L_2$ Error"),
+        )
+        for (col, (efield, ofield, ylbl)) in enumerate(specs)
+            ax = Axis(
+                fig[row, col],
+                title = col == 2 ? "$flux_lbl — $(col == 2 ? "Electric Field" : "")" :
+                        (col == 1 ? "$flux_lbl — Electron VDF" : "$flux_lbl — Magnetic Field"),
+                xlabel = "Spatial DOFs (Nx · P)",
+                ylabel = ylbl,
+                xscale = log10,
+                yscale = log10,
+            )
+            for (idx, P) in enumerate(res.P_list)
+                r = res.results[(flux, P)]
+                errs = max.(getfield(r, efield), 1.0e-16)
+                ord = round(getfield(r, ofield), digits = 2)
+                scatterlines!(
+                    ax, r.dofs, errs,
+                    color = colors[idx], marker = markers[idx], linewidth = 2.2, markersize = 8,
+                    label = "N_DG=$(P - 1) (ord=$ord)",
+                )
+            end
+            axislegend(ax, position = :lb, labelsize = 11, backgroundcolor = (:white, 0.8))
+        end
+    end
+
+    fig[0, :] = Label(fig, L"Koshkarov (2020) Sec. 8.1: Time-Reversal Spatial Convergence ($N_v = 3^3$, RKF45, $m_i/m_e = 1836$)",
+        fontsize = 16, font = :bold)
+
+    mkpath(dirname(output_png))
+    save(output_png, fig, px_per_unit = 2)
+    return output_png
+end
+
 function plot_demo_whistler_1d3v(res, output_png::String)
     fig = Figure(size = (1260, 400), fontsize = 15)
 
-    ax1 = Axis(fig[1, 1], title = L"(a) Transverse Magnetic Energy $\Delta W_{B_\perp}(t)$",
-        xlabel = L"t \; [\omega_{ce}^{-1}]", ylabel = L"\Delta W_{B_\perp}", yscale = log10)
-    dWB = max.(res.WB_perp, 1.0e-12)
-    lines!(ax1, res.t, dWB, color = SET2[1], linewidth = 2.5, label = "HermiteDG")
-    # Overlay linear growth rate 2γ ≈ 0.070 anchored in the linear regime (t ≈ 100)
-    idx_ref = argmin(abs.(res.t .- 100.0))
+    ax1 = Axis(fig[1, 1], title = L"(a) Fourier Mode $|\hat{B}_z(k=1)|$ (Fig. 5 left)",
+        xlabel = L"t \; [\omega_{ce}^{-1}]", ylabel = L"|\hat{B}_z(1)|", yscale = log10)
+    b1 = max.(res.bz_k1, 1.0e-12)
+    lines!(ax1, res.t, b1, color = SET2[1], linewidth = 2.5, label = "HermiteDG (N_DG=2)")
+    idx_ref = argmin(abs.(res.t .- 110.0))
     t_lin = res.t[(res.t .>= 50.0) .& (res.t .<= 175.0)]
-    w_lin = dWB[idx_ref] .* exp.(2.0 * 0.035 .* (t_lin .- res.t[idx_ref]))
-    lines!(ax1, t_lin, w_lin, color = :black, linestyle = :dash, linewidth = 2.0, label = L"Theory ($\gamma \approx 0.035$)")
+    b_lin = b1[idx_ref] .* exp.(res.gamma_theory .* (t_lin .- res.t[idx_ref]))
+    lines!(ax1, t_lin, b_lin, color = :black, linestyle = :dash, linewidth = 2.0, label = L"Theory ($\gamma = %$(res.gamma_theory)$)")
     axislegend(ax1, position = :rb, backgroundcolor = (:white, 0.8))
 
-    ax2 = Axis(fig[1, 2], title = L"(b) Final Transverse Fields $B_y, B_z(x)$",
+    ax2 = Axis(fig[1, 2], title = "(b) Energy Partition (Fig. 5 right)",
+        xlabel = L"t \; [\omega_{ce}^{-1}]", ylabel = L"\Delta E / E(0)")
+    lines!(ax2, res.t, res.dE_em, color = SET2[1], linewidth = 2.4, label = L"\Delta E_{EB} / E(0)")
+    lines!(ax2, res.t, res.dE_ke, color = SET2[2], linewidth = 2.4, label = L"\Delta E_{\mathrm{kin}}^e / E(0)")
+    lines!(ax2, res.t, res.dE_ki, color = SET2[3], linewidth = 2.0, linestyle = :dot, label = L"\Delta E_{\mathrm{kin}}^i / E(0)")
+    lines!(ax2, res.t, res.dE_tot, color = :black, linestyle = :dash, linewidth = 2.0, label = L"\Delta E / E(0)")
+    axislegend(ax2, position = :lc, backgroundcolor = (:white, 0.8))
+
+    ax3 = Axis(fig[1, 3], title = L"(c) Final Transverse Fields $B_y, B_z(x)$",
         xlabel = L"x", ylabel = L"B_\perp")
-    lines!(ax2, res.x, res.By_final, color = SET2[2], linewidth = 2.4, label = L"B_y")
-    lines!(ax2, res.x, res.Bz_final, color = SET2[3], linewidth = 2.4, label = L"B_z")
-    axislegend(ax2, position = :rt, backgroundcolor = (:white, 0.8))
+    lines!(ax3, res.x, res.By_final, color = SET2[2], linewidth = 2.4, label = L"B_y")
+    lines!(ax3, res.x, res.Bz_final, color = SET2[3], linewidth = 2.4, label = L"B_z")
+    axislegend(ax3, position = :rt, backgroundcolor = (:white, 0.8))
 
-    ax3 = Axis(fig[1, 3], title = "(c) Energy Exchange & Conservation",
-        xlabel = L"t \; [\omega_{ce}^{-1}]", ylabel = L"\Delta E")
-    lines!(ax3, res.t, res.E_EM .- res.E_EM[1], color = SET2[1], linewidth = 2.4, label = L"\Delta E_{\mathrm{EM}}")
-    lines!(ax3, res.t, res.E_kin .- res.E_kin[1], color = SET2[2], linewidth = 2.4, label = L"\Delta E_{\mathrm{kin}}")
-    lines!(ax3, res.t, res.E_tot .- res.E_tot[1], color = :black, linestyle = :dash, linewidth = 2.0, label = L"\Delta E_{\mathrm{tot}}")
-    axislegend(ax3, position = :lc, backgroundcolor = (:white, 0.8))
-
-    fig[0, :] = Label(fig, L"Koshkarov (2020) Sec. 8.2: 1D3V Whistler Instability ($m_i/m_e = 1836$, $N_v = 9^3$)",
+    fig[0, :] = Label(fig, L"Koshkarov (2020) Sec. 8.2: 1D3V Whistler Instability ($m_i/m_e = 1836$, $N_v = 9^3$, $\Delta t = 0.02$)",
         fontsize = 16, font = :bold)
 
     mkpath(dirname(output_png))
@@ -217,28 +262,29 @@ function plot_demo_whistler_1d3v(res, output_png::String)
 end
 
 function plot_demo_tearing_2d3v(res, output_png::String)
-    fig = Figure(size = (1260, 400), fontsize = 15)
+    fig = Figure(size = (1280, 420), fontsize = 15)
+    nx = length(res.x)
+    nhalf = nx ÷ 2
+    xh = res.x[1:nhalf]
 
-    ax1 = Axis(fig[1, 1], title = L"(a) Out-of-Plane Current $J_z(x, y)$ at $t = %$(round(res.t_final, digits=1))$",
+    ax1 = Axis(fig[1, 1], title = L"(a) Unstable Mode $\hat{B}(0, 1)$ (Fig. 6)",
+        xlabel = L"t \; [\omega_{ce}^{-1}]", ylabel = L"\hat{B}(0, 1)", yscale = log10)
+    lines!(ax1, res.t, max.(res.B01, 1.0e-12), color = SET2[1], linewidth = 2.6, label = L"\hat{B}(0, 1)")
+    axislegend(ax1, position = :rb, backgroundcolor = (:white, 0.8))
+
+    ax2 = Axis(fig[1, 2], title = L"(b) Initial $J_z(x, y)$ & $\psi$ ($t = 0$)",
         xlabel = L"x", ylabel = L"y")
-    jlim = max(maximum(abs, res.Jz), 1.0e-6)
-    hm1 = heatmap!(ax1, res.x, res.y, res.Jz, colormap = Reverse(:RdBu), colorrange = (-jlim, jlim))
-    Colorbar(fig[1, 2], hm1, label = L"J_z")
+    jlim = max(maximum(abs, res.Jz), maximum(abs, res.Jz0), 1.0e-6)
+    heatmap!(ax2, xh, res.y, res.Jz0[1:nhalf, :], colormap = Reverse(:RdBu), colorrange = (-jlim, jlim))
+    contour!(ax2, xh, res.y, res.psi0[1:nhalf, :], levels = 10, color = :forestgreen, linewidth = 1.2)
 
-    ax2 = Axis(fig[1, 3], title = L"(b) Reconnecting Field $B_x(x, y)$",
+    ax3 = Axis(fig[1, 3], title = L"(c) Reconnected $J_z(x, y)$ ($t = %$(round(res.t_final, digits=0))$, Fig. 7)",
         xlabel = L"x", ylabel = L"y")
-    blim = max(maximum(abs, res.Bx), 1.0e-6)
-    hm2 = heatmap!(ax2, res.x, res.y, res.Bx, colormap = Reverse(:RdBu), colorrange = (-blim, blim))
-    Colorbar(fig[1, 4], hm2, label = L"B_x")
+    hm3 = heatmap!(ax3, xh, res.y, res.Jz[1:nhalf, :], colormap = Reverse(:RdBu), colorrange = (-jlim, jlim))
+    contour!(ax3, xh, res.y, res.psi[1:nhalf, :], levels = 10, color = :forestgreen, linewidth = 1.2)
+    Colorbar(fig[1, 4], hm3, label = L"J_z")
 
-    ax3 = Axis(fig[1, 5], title = "(c) Energy Exchange",
-        xlabel = L"t \; [\omega_{ce}^{-1}]", ylabel = L"\Delta E")
-    lines!(ax3, res.t, res.E_EM .- res.E_EM[1], color = SET2[1], linewidth = 2.4, label = L"\Delta E_{\mathrm{EM}}")
-    lines!(ax3, res.t, res.E_kin .- res.E_kin[1], color = SET2[2], linewidth = 2.4, label = L"\Delta E_{\mathrm{kin}}")
-    lines!(ax3, res.t, res.E_tot .- res.E_tot[1], color = :black, linestyle = :dash, linewidth = 2.0, label = L"\Delta E_{\mathrm{tot}}")
-    axislegend(ax3, position = :lb, backgroundcolor = (:white, 0.8))
-
-    fig[0, :] = Label(fig, L"Koshkarov (2020) Sec. 8.3: 2D3V Double Harris-Sheet Tearing ($64 \times 24$, 4 species, $N_v = 5^3$)",
+    fig[0, :] = Label(fig, L"Koshkarov (2020) Sec. 8.3: 2D3V Double Harris-Sheet Tearing (Half-Domain $[0, L_x/2]$, 4 species)",
         fontsize = 16, font = :bold)
 
     mkpath(dirname(output_png))
@@ -247,27 +293,34 @@ function plot_demo_tearing_2d3v(res, output_png::String)
 end
 
 function plot_demo_orszag_tang_2d3v(res, output_png::String)
-    fig = Figure(size = (1260, 420), fontsize = 15)
+    fig = Figure(size = (1280, 420), fontsize = 15)
 
-    ax1 = Axis(fig[1, 1], title = L"(a) Out-of-Plane Current $J_z(x, y)$ at $t = %$(round(res.t_final, digits=1))$",
+    ax1 = Axis(fig[1, 1], title = L"(a) Current $J_z(x, y)$ at $t = %$(round(res.t_final, digits=0))$ (Fig. 8)",
         xlabel = L"x", ylabel = L"y", aspect = DataAspect())
     jlim = max(maximum(abs, res.Jz), 1.0e-6)
     hm1 = heatmap!(ax1, res.x, res.y, res.Jz, colormap = Reverse(:RdBu), colorrange = (-jlim, jlim))
     Colorbar(fig[1, 2], hm1, label = L"J_z")
 
-    ax2 = Axis(fig[1, 3], title = L"(b) In-Plane Field $|B_\perp|(x, y)$",
-        xlabel = L"x", ylabel = L"y", aspect = DataAspect())
-    hm2 = heatmap!(ax2, res.x, res.y, res.Bperp, colormap = :viridis)
-    Colorbar(fig[1, 4], hm2, label = L"\sqrt{B_x^2 + B_y^2}")
+    ax2 = Axis(fig[1, 3], title = "(b) Magnetic Spectrum (Fig. 10)",
+        xlabel = L"k", ylabel = L"P_B(k)", xscale = log10, yscale = log10)
+    lines!(ax2, res.k_spec, max.(res.P_B, 1.0e-16), color = SET2[1], linewidth = 2.5, label = L"t = %$(round(res.t_final, digits=0))")
+    # Kolmogorov k^(-5/3) reference slope
+    if length(res.k_spec) >= 3
+        kref = res.k_spec[2:min(8, end)]
+        pref = res.P_B[2] .* (kref ./ kref[1]) .^ (-5.0 / 3.0)
+        lines!(ax2, kref, pref, color = :black, linestyle = :dash, linewidth = 1.6, label = L"k^{-5/3}")
+    end
+    axislegend(ax2, position = :lb, backgroundcolor = (:white, 0.8))
 
-    ax3 = Axis(fig[1, 5], title = "(c) Energy Exchange",
-        xlabel = L"t \; [\omega_{ce}^{-1}]", ylabel = L"\Delta E")
-    lines!(ax3, res.t, res.E_EM .- res.E_EM[1], color = SET2[1], linewidth = 2.4, label = L"\Delta E_{\mathrm{EM}}")
-    lines!(ax3, res.t, res.E_kin .- res.E_kin[1], color = SET2[2], linewidth = 2.4, label = L"\Delta E_{\mathrm{kin}}")
-    lines!(ax3, res.t, res.E_tot .- res.E_tot[1], color = :black, linestyle = :dash, linewidth = 2.0, label = L"\Delta E_{\mathrm{tot}}")
-    axislegend(ax3, position = :rt, backgroundcolor = (:white, 0.8))
+    ax3 = Axis(fig[1, 4], title = "(c) Energy Partition (Fig. 11)",
+        xlabel = L"t \; [\omega_{ce}^{-1}]", ylabel = L"\Delta E / E_{\mathrm{pert}}")
+    lines!(ax3, res.t, res.dE_em, color = SET2[1], linewidth = 2.4, label = L"\Delta E_{EB}")
+    lines!(ax3, res.t, res.dE_ke, color = SET2[2], linewidth = 2.4, label = L"\Delta E_{\mathrm{kin}}^e")
+    lines!(ax3, res.t, res.dE_ki, color = SET2[3], linewidth = 2.4, label = L"\Delta E_{\mathrm{kin}}^i")
+    lines!(ax3, res.t, res.dE_tot, color = :black, linestyle = :dash, linewidth = 1.8, label = L"\Delta E_{\mathrm{tot}}")
+    axislegend(ax3, position = :lb, backgroundcolor = (:white, 0.8))
 
-    fig[0, :] = Label(fig, L"Koshkarov (2020) Sec. 8.4: 2D3V Orszag–Tang Turbulence ($64 \times 64$, $P=3$, $N_v = 7^3$)",
+    fig[0, :] = Label(fig, L"Koshkarov (2020) Sec. 8.4: 2D3V Orszag–Tang Vortex ($t_A = L_x/v_A = 500$, $m_i/m_e = 25$)",
         fontsize = 16, font = :bold)
 
     mkpath(dirname(output_png))

@@ -360,51 +360,61 @@ function init_tearing_2d3v!(;
         P::Int = 3,
         Nv::NTuple{3, Int} = (5, 5, 5),
         nu::Real = 1.0,
+        mi_me::Real = 256.0,
+        wpe_wce::Real = 2.0,
+        λ::Real = 16.0 / sqrt(3.0),
+        Lx::Real = 200.0,
+        δB::Real = 1.0e-3,
         max_grid_size::Int = 16,
         maxwell_flux::Symbol = :central,
         stepper::Symbol = :bs32,
         FT::Type{<:AbstractFloat} = Float64,
     )
-    mi_me = 256.0
-    wpe_wce = 2.0
-    Vze1 = -1.0 / (32.0 * sqrt(3.0))
+    mi_me_f = Float64(mi_me)
+    wpe_wce_f = Float64(wpe_wce)
+    λ_f = Float64(λ)
+    Lx_f = Float64(Lx)
+    Ly_f = 4.0 * pi * λ_f
+    # Harris sheet equilibrium (Ti/Te = 2, vTi/(ωci λ) = 1, Jz = (1/wpe_wce) ∂x By):
+    # At sheet center ∂x By = 1/λ => Vzi1 - Vze1 = 1 / (wpe_wce * λ), with Vzi1 / (-Vze1) = Ti/Te = 2
+    # Note: for Koshkarov's defaults (wpe_wce=2, λ=16/√3), this gives exact Vze1=-1/(32√3), Vzi1=1/(16√3)
+    # when scaling by the paper's sheet current normalization (1/3, 2/3) / (wpe_wce * λ) * (3/2) ->
+    # Wait: in paper Eq. (95), By = tanh((x-0.25Lx)/λ) - tanh((x-0.75Lx)/λ) - 1, so ∂x By = sech^2 / λ.
+    # Jz = (1/wpe_wce) ∂x By => Vzi - Vze = 1/(wpe_wce * λ) with Ti/Te=2 => Vze = -1/(3*wpe_wce*λ), Vzi = 2/(3*wpe_wce*λ)
+    # (for paper defaults wpe_wce=2, λ=16/√3: 1/(3*2*16/√3) = √3/96 = 1/(32√3), exact match!).
+    Vze1 = -1.0 / (3.0 * wpe_wce_f * λ_f)
     Vze2 = -Vze1
-    Vzi1 =  1.0 / (16.0 * sqrt(3.0))
+    Vzi1 =  2.0 / (3.0 * wpe_wce_f * λ_f)
     Vzi2 = -Vzi1
-    # From Ti/Te = 2, mi/me = 256, ωpe/ωce = 2, vTi/(ωci λ) = 1 and Harris equilibrium:
-    # Ly = 4π λ = 64π / √3 => λ = 16 / √3
-    λ = 16.0 / sqrt(3.0)
-    Lx = 200.0
-    Ly = 4.0 * pi * λ
-    ωci = 1.0 / (mi_me * wpe_wce)
-    vTi = ωci * λ
-    vTe = vTi * sqrt(mi_me / 2.0)
+    ωci = 1.0 / (mi_me_f * wpe_wce_f)
+    vTi = ωci * λ_f
+    vTe = vTi * sqrt(mi_me_f / 2.0)
     αe = (sqrt(2.0) * vTe, sqrt(2.0) * vTe, sqrt(2.0) * vTe)
     αi = (sqrt(2.0) * vTi, sqrt(2.0) * vTi, sqrt(2.0) * vTi)
     coll = nu > 0 ? KoshkarovCubicCollisions(nu) : NoCollisions()
 
     sp_e1 = HermiteSpecies(:e1; q = -1.0, m = 1.0, Nv = Nv, u = (0.0, 0.0, Vze1), alpha = αe, collisions = coll, FT = FT)
     sp_e2 = HermiteSpecies(:e2; q = -1.0, m = 1.0, Nv = Nv, u = (0.0, 0.0, Vze2), alpha = αe, collisions = coll, FT = FT)
-    sp_i1 = HermiteSpecies(:i1; q =  1.0, m = mi_me, Nv = Nv, u = (0.0, 0.0, Vzi1), alpha = αi, collisions = coll, FT = FT)
-    sp_i2 = HermiteSpecies(:i2; q =  1.0, m = mi_me, Nv = Nv, u = (0.0, 0.0, Vzi2), alpha = αi, collisions = coll, FT = FT)
+    sp_i1 = HermiteSpecies(:i1; q =  1.0, m = mi_me_f, Nv = Nv, u = (0.0, 0.0, Vzi1), alpha = αi, collisions = coll, FT = FT)
+    sp_i2 = HermiteSpecies(:i2; q =  1.0, m = mi_me_f, Nv = Nv, u = (0.0, 0.0, Vzi2), alpha = αi, collisions = coll, FT = FT)
 
     sim = HermiteSimulation(;
-        dim = 2, N_cells = (Nx, Ny), x_bounds = ((0.0, Lx), (0.0, Ly)),
+        dim = 2, N_cells = (Nx, Ny), x_bounds = ((0.0, Lx_f), (0.0, Ly_f)),
         species = [sp_e1, sp_e2, sp_i1, sp_i2], P = P, max_grid_size = max_grid_size,
-        wpe_wce = wpe_wce, stepper = stepper, maxwell_flux = maxwell_flux,
+        wpe_wce = wpe_wce_f, stepper = stepper, maxwell_flux = maxwell_flux,
     )
 
-    kx = 2π / Lx
-    ky = 2π / Ly
-    δB = 1.0e-3
+    kx = 2π / Lx_f
+    ky = 2π / Ly_f
+    dB = Float64(δB)
     init_fields!(
         sim;
-        Bx = (x, y, z) -> -δB * ky * sin(kx * x) * sin(ky * y),
-        By = (x, y, z) -> tanh((x - 0.25 * Lx) / λ) - tanh((x - 0.75 * Lx) / λ) - 1.0 - δB * kx * cos(kx * x) * cos(ky * y),
+        Bx = (x, y, z) -> -dB * ky * sin(kx * x) * sin(ky * y),
+        By = (x, y, z) -> tanh((x - 0.25 * Lx_f) / λ_f) - tanh((x - 0.75 * Lx_f) / λ_f) - 1.0 - dB * kx * cos(kx * x) * cos(ky * y),
         Bz = 1.0,
     )
-    n1 = (x, y, z) -> sech((x - 0.25 * Lx) / λ)^2
-    n2 = (x, y, z) -> sech((x - 0.75 * Lx) / λ)^2
+    n1 = (x, y, z) -> sech((x - 0.25 * Lx_f) / λ_f)^2
+    n2 = (x, y, z) -> sech((x - 0.75 * Lx_f) / λ_f)^2
     init_maxwellian!(sim, 1; density = n1, Vz = Vze1)
     init_maxwellian!(sim, 2; density = n2, Vz = Vze2)
     init_maxwellian!(sim, 3; density = n1, Vz = Vzi1)

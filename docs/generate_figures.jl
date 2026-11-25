@@ -129,83 +129,31 @@ try
     plot_demo_pcai(res_pcai, joinpath(FIGS_DIR, "fig_demo_pcai.png"))
     println("  ✓ fig_demo_pcai.png")
 
-    println("\n[6/8] Demo 6: Koshkarov Sec. 8.2 — 1D3V Whistler Instability...")
-    sim_w = init_whistler_1d3v!(; Nx = 50, P = 3, Nv = (9, 9, 9), nu = 1.0, max_grid_size = 25, maxwell_flux = :central, stepper = :bs32)
-    dw0 = compute_diagnostics(sim_w)
-    tw = Float64[sim_w.t]
-    wb_perp = Float64[0.0]
-    w_em = Float64[dw0.electric_energy + dw0.magnetic_energy]
-    w_kin = Float64[sum(dw0.kinetic_energies)]
-    w_tot = Float64[dw0.total_energy]
-    B0_energy = dw0.magnetic_energy
-    for s in 1:15000
-        step!(sim_w; dt = 0.02)
-        if s % 100 == 0
-            d = compute_diagnostics(sim_w)
-            push!(tw, sim_w.t)
-            push!(wb_perp, max(d.magnetic_energy - B0_energy, 0.0))
-            push!(w_em, d.electric_energy + d.magnetic_energy)
-            push!(w_kin, sum(d.kinetic_energies))
-            push!(w_tot, d.total_energy)
-        end
-    end
-    xw, Byw = extract_1d_field(sim_w.fields.By, sim_w.basis_f64, sim_w.grid)
-    _, Bzw = extract_1d_field(sim_w.fields.Bz, sim_w.basis_f64, sim_w.grid)
-    plot_demo_whistler_1d3v((t = tw, WB_perp = wb_perp, E_EM = w_em, E_kin = w_kin, E_tot = w_tot, x = xw, By_final = Byw, Bz_final = Bzw),
-                            joinpath(FIGS_DIR, "fig_demo_whistler_1d3v.png"))
+    println("\n[6/9] Demo 6: Koshkarov Sec. 8.1 — Time-Reversal Spatial Convergence...")
+    include(joinpath(@__DIR__, "..", "examples", "demo_time_reversal_convergence.jl"))
+    res_conv = run_demo_time_reversal_convergence()
+    plot_demo_time_reversal_convergence(res_conv, joinpath(FIGS_DIR, "fig_demo_time_reversal_convergence.png"))
+    println("  ✓ fig_demo_time_reversal_convergence.png")
+
+    println("\n[7/9] Demo 7: Koshkarov Sec. 8.2 — 1D3V Whistler Instability...")
+    include(joinpath(@__DIR__, "..", "examples", "demo_whistler_1d3v.jl"))
+    res_w = run_demo_whistler_1d3v()
+    plot_demo_whistler_1d3v(res_w, joinpath(FIGS_DIR, "fig_demo_whistler_1d3v.png"))
     println("  ✓ fig_demo_whistler_1d3v.png")
 
-    println("\n[7/8] Demo 7: Koshkarov Sec. 8.3 — 2D3V Double Harris-Sheet Tearing...")
-    sim_tr = init_tearing_2d3v!(; Nx = 64, Ny = 24, P = 3, Nv = (5, 5, 5), nu = 1.0, max_grid_size = 16, maxwell_flux = :central, stepper = :bs32)
-    dtr0 = compute_diagnostics(sim_tr)
-    t_tr = Float64[sim_tr.t]
-    tr_em = Float64[dtr0.electric_energy + dtr0.magnetic_energy]
-    tr_kin = Float64[sum(dtr0.kinetic_energies)]
-    tr_tot = Float64[dtr0.total_energy]
-    for s in 1:200
-        step!(sim_tr; dt = 0.05)
-        if s % 10 == 0
-            d = compute_diagnostics(sim_tr)
-            push!(t_tr, sim_tr.t)
-            push!(tr_em, d.electric_energy + d.magnetic_energy)
-            push!(tr_kin, sum(d.kinetic_energies))
-            push!(tr_tot, d.total_energy)
-        end
-    end
-    compute_moments!(sim_tr.fields, sim_tr.species_states, sim_tr.grid)
-    x_tr, y_tr, Jz_tr = extract_2d_cell_avg(sim_tr.fields.Jz, sim_tr.basis_f64, sim_tr.grid)
-    _, _, Bx_tr = extract_2d_cell_avg(sim_tr.fields.Bx, sim_tr.basis_f64, sim_tr.grid)
-    plot_demo_tearing_2d3v((x = x_tr, y = y_tr, Jz = Jz_tr, Bx = Bx_tr, t = t_tr, E_EM = tr_em, E_kin = tr_kin, E_tot = tr_tot, t_final = sim_tr.t),
-                           joinpath(FIGS_DIR, "fig_demo_tearing_2d3v.png"))
+    println("\n[8/9] Demo 8: Koshkarov Sec. 8.3 — 2D3V Double Harris-Sheet Tearing...")
+    include(joinpath(@__DIR__, "..", "examples", "demo_tearing_2d3v.jl"))
+    res_tr = run_demo_tearing_2d3v()
+    plot_demo_tearing_2d3v(res_tr, joinpath(FIGS_DIR, "fig_demo_tearing_2d3v.png"))
     println("  ✓ fig_demo_tearing_2d3v.png")
 
-    println("\n[8/8] Demo 8: Koshkarov Sec. 8.4 — 2D3V Orszag–Tang Turbulence...")
-    sim_ot = init_orszag_tang_2d3v!(; Nx = 64, Ny = 64, P = 3, Nv = (7, 7, 7), nu = 1.0, max_grid_size = 16, maxwell_flux = :central, stepper = :bs32)
-    dot0 = compute_diagnostics(sim_ot)
-    t_ot = Float64[sim_ot.t]
-    ot_em = Float64[dot0.electric_energy + dot0.magnetic_energy]
-    ot_kin = Float64[sum(dot0.kinetic_energies)]
-    ot_tot = Float64[dot0.total_energy]
-    for s in 1:200
-        step!(sim_ot; dt = 0.05)
-        if s % 10 == 0
-            d = compute_diagnostics(sim_ot)
-            push!(t_ot, sim_ot.t)
-            push!(ot_em, d.electric_energy + d.magnetic_energy)
-            push!(ot_kin, sum(d.kinetic_energies))
-            push!(ot_tot, d.total_energy)
-        end
-    end
-    compute_moments!(sim_ot.fields, sim_ot.species_states, sim_ot.grid)
-    x_ot, y_ot, Jz_ot = extract_2d_cell_avg(sim_ot.fields.Jz, sim_ot.basis_f64, sim_ot.grid)
-    _, _, Bx_ot = extract_2d_cell_avg(sim_ot.fields.Bx, sim_ot.basis_f64, sim_ot.grid)
-    _, _, By_ot = extract_2d_cell_avg(sim_ot.fields.By, sim_ot.basis_f64, sim_ot.grid)
-    Bperp_ot = hypot.(Bx_ot, By_ot)
-    plot_demo_orszag_tang_2d3v((x = x_ot, y = y_ot, Jz = Jz_ot, Bperp = Bperp_ot, t = t_ot, E_EM = ot_em, E_kin = ot_kin, E_tot = ot_tot, t_final = sim_ot.t),
-                               joinpath(FIGS_DIR, "fig_demo_orszag_tang_2d3v.png"))
+    println("\n[9/9] Demo 9: Koshkarov Sec. 8.4 — 2D3V Orszag–Tang Turbulence (t = 500)...")
+    include(joinpath(@__DIR__, "..", "examples", "demo_orszag_tang_2d3v.jl"))
+    res_ot = run_demo_orszag_tang_2d3v()
+    plot_demo_orszag_tang_2d3v(res_ot, joinpath(FIGS_DIR, "fig_demo_orszag_tang_2d3v.png"))
     println("  ✓ fig_demo_orszag_tang_2d3v.png")
 
-    println("\nAll 8 HermiteDG.jl figures generated successfully!")
+    println("\nAll 9 HermiteDG.jl figures generated successfully!")
 finally
     GC.gc()
     if _OWN_AMREX && AMReX.amrex_initialized()
