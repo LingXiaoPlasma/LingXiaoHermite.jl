@@ -1,0 +1,68 @@
+# ==============================================================================
+# PrecompileTools Workload (AMReX-Free Pure-Julia Hot Kernels)
+# ==============================================================================
+# Precompiles GLL basis, Hermite operator setup, nodal Maxwell DG, and AW
+# Hermite Vlasov DG kernels without calling `AMReX.amrex_init()` during
+# package precompilation.
+
+function _precompile_dim(::Val{ND}, ::Val{P}) where {ND, P}
+    FT = Float64
+    basis = gll_basis(Val(P), FT)
+    sp = HermiteSpecies(:e; q = -1.0, m = 1.0, Nv = (2, 2, 2), alpha = (0.2, 0.2, 0.2),
+                        collisions = KoshkarovCubicCollisions(0.1), FT = FT)
+    Mx, My, Mz = sp.M
+    nn = P^ND
+    nf = ND == 1 ? 1 : P^(ND - 1)
+
+    C = zeros(FT, Mx, My, Mz, nn, 1, 1, 1)
+    C[1, 1, 1, :, 1, 1, 1] .= FT(1.0)
+    C0 = copy(C)
+    rhs = zeros(FT, Mx, My, Mz, nn, 1, 1, 1)
+    x_lo = zeros(FT, Mx, My, Mz, nf, 1, 1); x_hi = zeros(FT, Mx, My, Mz, nf, 1, 1)
+    y_lo = ND >= 2 ? zeros(FT, Mx, My, Mz, nf, 1, 1) : zeros(FT, 0, 0, 0, 0, 0, 0)
+    y_hi = ND >= 2 ? zeros(FT, Mx, My, Mz, nf, 1, 1) : zeros(FT, 0, 0, 0, 0, 0, 0)
+    z_lo = ND == 3 ? zeros(FT, Mx, My, Mz, nf, 1, 1) : zeros(FT, 0, 0, 0, 0, 0, 0)
+    z_hi = ND == 3 ? zeros(FT, Mx, My, Mz, nf, 1, 1) : zeros(FT, 0, 0, 0, 0, 0, 0)
+
+    patch = SpeciesPatch{ND, FT}(
+        0, 0:0, 0:0, 0:0, P, nn, nf, C, C0, rhs,
+        x_lo, x_hi, y_lo, y_hi, z_lo, z_hi,
+    )
+
+    nx_g = 3
+    ny_g = ND >= 2 ? 3 : 1
+    nz_g = ND == 3 ? 3 : 1
+    rgx = -1:1
+    rgy = ND >= 2 ? (-1:1) : (0:0)
+    rgz = ND == 3 ? (-1:1) : (0:0)
+    mk_arr(v = 0.0) = OffsetArray(fill(v, nx_g, ny_g, nz_g, nn), rgx, rgy, rgz, 1:nn)
+    ex = mk_arr(0.01); ey = mk_arr(-0.01); ez = mk_arr(0.0)
+    bx = mk_arr(1.0);  by = mk_arr(0.1);   bz = mk_arr(-0.1)
+    jx = mk_arr(0.0);  jy = mk_arr(0.0);   jz = mk_arr(0.0)
+    rex = mk_arr(0.0); rey = mk_arr(0.0);  rez = mk_arr(0.0)
+    rbx = mk_arr(0.0); rby = mk_arr(0.0);  rbz = mk_arr(0.0)
+    inv_dx = (1.0, 1.0, 1.0)
+
+    _maxwell_dg_fab!(
+        rex, rey, rez, rbx, rby, rbz,
+        ex, ey, ez, bx, by, bz, jx, jy, jz,
+        0:0, 0:0, 0:0, basis.D, basis.w_inv[1], basis.w_inv[P],
+        inv_dx, 1.0, 0.0, Val(ND), Val(P),
+    )
+    _vlasov_patch_rhs!(
+        patch.rhs, patch.C, ex, ey, ez, bx, by, bz,
+        patch, sp, basis, inv_dx, 1.0, Val(ND), Val(P),
+    )
+    return nothing
+end
+
+@setup_workload begin
+    @compile_workload begin
+        for P in (1, 2, 3, 4)
+            _ = gll_basis(Val(P), Float64)
+        end
+        _precompile_dim(Val(1), Val(3))
+        _precompile_dim(Val(2), Val(3))
+        _precompile_dim(Val(3), Val(2))
+    end
+end

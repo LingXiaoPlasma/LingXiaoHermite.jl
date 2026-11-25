@@ -1,0 +1,495 @@
+# ==============================================================================
+# Per-Patch Contiguous Hermite Distribution Storage & MPI Face-Trace Exchange
+# ==============================================================================
+
+"""
+    SpeciesPatch{ND, FT}
+
+Contiguous per-AMReX-patch storage for a single species' AW Hermite coefficients
+`C_{n,m,p}^s` on spatial DG cells `(i, j, k) ∈ rx × ry × rz`.
+
+Layout:
+- `C`, `C0`, `rhs`: `Array{FT, 7}` of shape `(Mx, My, Mz, P^ND, nx, ny, nz)`
+  with Hermite velocity indices `(n+1, m+1, p+1)` innermost for SIMD locality in
+  Lorentz force and streaming kernels.
+- Neighbor face-trace buffers `x_lo_nbr`, `x_hi_nbr` (and `y_*`, `z_*` in 2D/3D)
+  hold the exterior face values at patch boundaries populated by
+  `exchange_face_traces!`.
+"""
+mutable struct SpeciesPatch{ND, FT <: AbstractFloat}
+    grid_idx::Int
+    rx::UnitRange{Int}
+    ry::UnitRange{Int}
+    rz::UnitRange{Int}
+    P::Int
+    n_nodes::Int
+    n_face::Int
+    C::Array{FT, 7}
+    C0::Array{FT, 7}
+    rhs::Array{FT, 7}
+    # Exterior face traces at patch boundaries: (Mx, My, Mz, n_face, n_t1, n_t2)
+    x_lo_nbr::Array{FT, 6}
+    x_hi_nbr::Array{FT, 6}
+    y_lo_nbr::Array{FT, 6}
+    y_hi_nbr::Array{FT, 6}
+    z_lo_nbr::Array{FT, 6}
+    z_hi_nbr::Array{FT, 6}
+end
+
+# Precomputed direct patch-to-patch face copy descriptor for single-rank runs
+struct _FaceCopyDesc
+    dst_patch::Int
+    src_patch::Int
+    axis::Int
+    dst_is_hi::Bool
+    src_cell::Int
+    dst_t1::UnitRange{Int}
+    src_t1::UnitRange{Int}
+    dst_t2::UnitRange{Int}
+    src_t2::UnitRange{Int}
+end
+
+"""
+    SpeciesState{ND, FT}
+
+Full multi-patch MPI state of one plasma species on `HermiteGrid{ND}`, pairing
+a `HermiteSpecies{FT}` descriptor with per-patch `SpeciesPatch` storage and a
+reusable chunked AMReX face-trace `MultiFab` for inter-patch/MPI communication.
+"""
+mutable struct SpeciesState{ND, FT <: AbstractFloat}
+    species::HermiteSpecies{FT}
+    patches::Vector{SpeciesPatch{ND, FT}}
+    patch_map::Dict{Int, Int}
+    chunk_h::Int
+    trace_mf::AMReX.JlMultiFabAllocated
+    local_copies::Vector{_FaceCopyDesc}
+end
+
+function _build_local_face_copies(patches::Vector{SpeciesPatch{ND, FT}}, grid::HermiteGrid{ND}) where {ND, FT}
+    descs = _FaceCopyDesc[]
+    Int(AMReX.parallel_nprocs()) == 1 || return descs
+
+    geom = AMReX.geometry(grid, 0)
+    dom = AMReX.domain(geom)
+    drx, dry, drz = AMReX.bounds(dom)
+    dom_lo = (first(drx), first(dry), first(drz))
+    dom_hi = (last(drx), last(dry), last(drz))
+    per = grid.is_periodic
+
+    @inline _patch_ranges(p) = (p.rx, p.ry, p.rz)
+    @inline _transverse_axes(ax::Int) = ax == 1 ? (2, 3) : (ax == 2 ? (1, 3) : (1, 2))
+
+    for (dp, p) in enumerate(patches)
+        pr = _patch_ranges(p)
+        for ax in 1:ND
+            t1_ax, t2_ax = _transverse_axes(ax)
+            for dst_is_hi in (false, true)
+                nbr_c = dst_is_hi ? last(pr[ax]) + 1 : first(pr[ax]) - 1
+                if nbr_c < dom_lo[ax]
+                    per[ax] || continue
+                    nbr_c = dom_hi[ax]
+                elseif nbr_c > dom_hi[ax]
+                    per[ax] || continue
+                    nbr_c = dom_lo[ax]
+                end
+
+                for (sp_idx, q) in enumerate(patches)
+                    qr = _patch_ranges(q)
+                    nbr_c in qr[ax] || continue
+                    ov1 = Base.intersect(pr[t1_ax], qr[t1_ax])
+                    isempty(ov1) && continue
+                    ov2 = Base.intersect(pr[t2_ax], qr[t2_ax])
+                    isempty(ov2) && continue
+
+                    src_cell = nbr_c - first(qr[ax]) + 1
+                    dst_t1 = (first(ov1) - first(pr[t1_ax]) + 1):(last(ov1) - first(pr[t1_ax]) + 1)
+                    src_t1 = (first(ov1) - first(qr[t1_ax]) + 1):(last(ov1) - first(qr[t1_ax]) + 1)
+                    dst_t2 = (first(ov2) - first(pr[t2_ax]) + 1):(last(ov2) - first(pr[t2_ax]) + 1)
+                    src_t2 = (first(ov2) - first(qr[t2_ax]) + 1):(last(ov2) - first(qr[t2_ax]) + 1)
+                    push!(descs, _FaceCopyDesc(dp, sp_idx, ax, dst_is_hi, src_cell, dst_t1, src_t1, dst_t2, src_t2))
+                end
+            end
+        end
+    end
+    return descs
+end
+
+function SpeciesState(
+        grid::HermiteGrid{ND},
+        species::HermiteSpecies{FT};
+        chunk_h::Int = 64,
+    ) where {ND, FT <: AbstractFloat}
+    P = grid.P
+    nn = P^ND
+    nf = ND == 1 ? 1 : P^(ND - 1)
+    Mx, My, Mz = species.M
+    nh = Mx * My * Mz
+    ch = min(nh, max(1, chunk_h))
+
+    ba = AMReX.box_array(grid, 0)
+    dm = AMReX.dist_map(grid, 0)
+    # 2 faces (lo, hi) * nf face nodes * ch Hermite modes per chunk
+    trace_mf = AMReX.MultiFab(ba, dm, 2 * nf * ch, 1)
+    AMReX.set_val!(trace_mf, 0.0)
+
+    patches = SpeciesPatch{ND, FT}[]
+    pmap = Dict{Int, Int}()
+    AMReX.each_fab(trace_mf) do mfi, vbx, _
+        gidx = Int(AMReX.grid_index(mfi))
+        rx, ry, rz = AMReX.bounds(vbx)
+        nx, ny, nz = length(rx), length(ry), length(rz)
+        C   = zeros(FT, Mx, My, Mz, nn, nx, ny, nz)
+        C0  = zeros(FT, Mx, My, Mz, nn, nx, ny, nz)
+        rhs = zeros(FT, Mx, My, Mz, nn, nx, ny, nz)
+
+        x_lo = zeros(FT, Mx, My, Mz, nf, ny, nz)
+        x_hi = zeros(FT, Mx, My, Mz, nf, ny, nz)
+        y_lo = ND >= 2 ? zeros(FT, Mx, My, Mz, nf, nx, nz) : zeros(FT, 0, 0, 0, 0, 0, 0)
+        y_hi = ND >= 2 ? zeros(FT, Mx, My, Mz, nf, nx, nz) : zeros(FT, 0, 0, 0, 0, 0, 0)
+        z_lo = ND == 3 ? zeros(FT, Mx, My, Mz, nf, nx, ny) : zeros(FT, 0, 0, 0, 0, 0, 0)
+        z_hi = ND == 3 ? zeros(FT, Mx, My, Mz, nf, nx, ny) : zeros(FT, 0, 0, 0, 0, 0, 0)
+
+        push!(patches, SpeciesPatch{ND, FT}(
+            gidx, rx, ry, rz, P, nn, nf, C, C0, rhs,
+            x_lo, x_hi, y_lo, y_hi, z_lo, z_hi,
+        ))
+        pmap[gidx] = length(patches)
+    end
+
+    local_copies = _build_local_face_copies(patches, grid)
+    return SpeciesState{ND, FT}(species, patches, pmap, ch, trace_mf, local_copies)
+end
+
+# Face node index mapping: given spatial axis `ax`, side `side ∈ {1, P}`, and
+# linear face index `f ∈ 1:P^(ND-1)`, return the volume node index `sp ∈ 1:P^ND`.
+@inline function _face_to_vol_node(ax::Int, side::Int, f::Int, P::Int, ::Val{1})::Int
+    return side
+end
+
+@inline function _face_to_vol_node(ax::Int, side::Int, f::Int, P::Int, ::Val{2})::Int
+    return ax == 1 ? node_index_2d(side, f, P) : node_index_2d(f, side, P)
+end
+
+@inline function _face_to_vol_node(ax::Int, side::Int, f::Int, P::Int, ::Val{3})::Int
+    f1 = (f - 1) % P + 1
+    f2 = (f - 1) ÷ P + 1
+    if ax == 1
+        return node_index_3d(side, f1, f2, P)
+    elseif ax == 2
+        return node_index_3d(f1, side, f2, P)
+    else
+        return node_index_3d(f1, f2, side, P)
+    end
+end
+
+function _exchange_trace_chunk!(
+        state::SpeciesState{ND, FT},
+        mf::AMReX.JlMultiFabAllocated,
+        geom,
+        ax::Int,
+        c0::Int,
+        nc::Int,
+        hi_offset::Int,
+        P::Int,
+        nf::Int,
+        nh::Int,
+    ) where {ND, FT <: AbstractFloat}
+    # 1. Pack patch boundary cells' lo-face (side=1) and hi-face (side=P) into trace_mf
+    AMReX.each_fab(mf) do mfi, _, arr
+        gidx = Int(AMReX.grid_index(mfi))
+        patch = state.patches[state.patch_map[gidx]]
+        rx, ry, rz = patch.rx, patch.ry, patch.rz
+        nx, ny, nz = length(rx), length(ry), length(rz)
+        C_flat = reshape(patch.C, nh, patch.n_nodes, nx, ny, nz)
+        @inbounds if ax == 1
+            i_lo_g = first(rx)
+            i_hi_g = last(rx)
+            for kz in 1:nz, jy in 1:ny
+                kg = first(rz) + kz - 1
+                jg = first(ry) + jy - 1
+                for f in 1:nf
+                    sp_lo = _face_to_vol_node(1, 1, f, P, Val(ND))
+                    sp_hi = _face_to_vol_node(1, P, f, P, Val(ND))
+                    base_lo = (f - 1) * nc
+                    base_hi = hi_offset + base_lo
+                    for h in 1:nc
+                        hh = c0 + h - 1
+                        arr[i_lo_g, jg, kg, base_lo + h] = Float64(C_flat[hh, sp_lo, 1, jy, kz])
+                        arr[i_hi_g, jg, kg, base_hi + h] = Float64(C_flat[hh, sp_hi, nx, jy, kz])
+                    end
+                end
+            end
+        elseif ax == 2
+            j_lo_g = first(ry)
+            j_hi_g = last(ry)
+            for kz in 1:nz, ix in 1:nx
+                kg = first(rz) + kz - 1
+                ig = first(rx) + ix - 1
+                for f in 1:nf
+                    sp_lo = _face_to_vol_node(2, 1, f, P, Val(ND))
+                    sp_hi = _face_to_vol_node(2, P, f, P, Val(ND))
+                    base_lo = (f - 1) * nc
+                    base_hi = hi_offset + base_lo
+                    for h in 1:nc
+                        hh = c0 + h - 1
+                        arr[ig, j_lo_g, kg, base_lo + h] = Float64(C_flat[hh, sp_lo, ix, 1, kz])
+                        arr[ig, j_hi_g, kg, base_hi + h] = Float64(C_flat[hh, sp_hi, ix, ny, kz])
+                    end
+                end
+            end
+        else
+            k_lo_g = first(rz)
+            k_hi_g = last(rz)
+            for jy in 1:ny, ix in 1:nx
+                jg = first(ry) + jy - 1
+                ig = first(rx) + ix - 1
+                for f in 1:nf
+                    sp_lo = _face_to_vol_node(3, 1, f, P, Val(ND))
+                    sp_hi = _face_to_vol_node(3, P, f, P, Val(ND))
+                    base_lo = (f - 1) * nc
+                    base_hi = hi_offset + base_lo
+                    for h in 1:nc
+                        hh = c0 + h - 1
+                        arr[ig, jg, k_lo_g, base_lo + h] = Float64(C_flat[hh, sp_lo, ix, jy, 1])
+                        arr[ig, jg, k_hi_g, base_hi + h] = Float64(C_flat[hh, sp_hi, ix, jy, nz])
+                    end
+                end
+            end
+        end
+    end
+
+    # 2. MPI + inter-patch + periodic halo exchange via AMReX
+    AMReX.fill_boundary!(mf, geom)
+
+    # 3. Unpack neighbor ghost cells into patch.*_nbr buffers
+    AMReX.each_fab(mf) do mfi, _, arr
+        gidx = Int(AMReX.grid_index(mfi))
+        patch = state.patches[state.patch_map[gidx]]
+        rx, ry, rz = patch.rx, patch.ry, patch.rz
+        nx, ny, nz = length(rx), length(ry), length(rz)
+        @inbounds if ax == 1
+            ilo_nbr = first(rx) - 1
+            ihi_nbr = last(rx) + 1
+            xlo_flat = reshape(patch.x_lo_nbr, nh, nf, ny, nz)
+            xhi_flat = reshape(patch.x_hi_nbr, nh, nf, ny, nz)
+            for kz in 1:nz, jy in 1:ny
+                kg = first(rz) + kz - 1
+                jg = first(ry) + jy - 1
+                for f in 1:nf
+                    base_lo = (f - 1) * nc
+                    base_hi = hi_offset + base_lo
+                    for h in 1:nc
+                        hh = c0 + h - 1
+                        # Left neighbor cell's right face is in hi_offset slot
+                        xlo_flat[hh, f, jy, kz] = FT(arr[ilo_nbr, jg, kg, base_hi + h])
+                        # Right neighbor cell's left face is in lo slot
+                        xhi_flat[hh, f, jy, kz] = FT(arr[ihi_nbr, jg, kg, base_lo + h])
+                    end
+                end
+            end
+        elseif ax == 2
+            jlo_nbr = first(ry) - 1
+            jhi_nbr = last(ry) + 1
+            ylo_flat = reshape(patch.y_lo_nbr, nh, nf, nx, nz)
+            yhi_flat = reshape(patch.y_hi_nbr, nh, nf, nx, nz)
+            for kz in 1:nz, ix in 1:nx
+                kg = first(rz) + kz - 1
+                ig = first(rx) + ix - 1
+                for f in 1:nf
+                    base_lo = (f - 1) * nc
+                    base_hi = hi_offset + base_lo
+                    for h in 1:nc
+                        hh = c0 + h - 1
+                        ylo_flat[hh, f, ix, kz] = FT(arr[ig, jlo_nbr, kg, base_hi + h])
+                        yhi_flat[hh, f, ix, kz] = FT(arr[ig, jhi_nbr, kg, base_lo + h])
+                    end
+                end
+            end
+        else
+            klo_nbr = first(rz) - 1
+            khi_nbr = last(rz) + 1
+            zlo_flat = reshape(patch.z_lo_nbr, nh, nf, nx, ny)
+            zhi_flat = reshape(patch.z_hi_nbr, nh, nf, nx, ny)
+            for jy in 1:ny, ix in 1:nx
+                jg = first(ry) + jy - 1
+                ig = first(rx) + ix - 1
+                for f in 1:nf
+                    base_lo = (f - 1) * nc
+                    base_hi = hi_offset + base_lo
+                    for h in 1:nc
+                        hh = c0 + h - 1
+                        zlo_flat[hh, f, ix, jy] = FT(arr[ig, jg, klo_nbr, base_hi + h])
+                        zhi_flat[hh, f, ix, jy] = FT(arr[ig, jg, khi_nbr, base_lo + h])
+                    end
+                end
+            end
+        end
+    end
+    return nothing
+end
+
+function _exchange_local_face_traces!(
+        state::SpeciesState{ND, FT},
+        P::Int,
+        nf::Int,
+        nh::Int,
+    ) where {ND, FT <: AbstractFloat}
+    patches = state.patches
+    for d in state.local_copies
+        dst_p = patches[d.dst_patch]
+        src_p = patches[d.src_patch]
+        C_src = src_p.C
+        Mx, My, Mz = size(C_src, 1), size(C_src, 2), size(C_src, 3)
+        side = d.dst_is_hi ? 1 : P
+        n1 = length(d.dst_t1)
+        n2 = length(d.dst_t2)
+        d1_0, s1_0 = first(d.dst_t1) - 1, first(d.src_t1) - 1
+        d2_0, s2_0 = first(d.dst_t2) - 1, first(d.src_t2) - 1
+        sc = d.src_cell
+
+        @inbounds if d.axis == 1
+            nbr = d.dst_is_hi ? dst_p.x_hi_nbr : dst_p.x_lo_nbr
+            for k in 1:n2, j in 1:n1, f in 1:nf
+                sp_src = _face_to_vol_node(1, side, f, P, Val(ND))
+                for p in 1:Mz, m in 1:My, n in 1:Mx
+                    nbr[n, m, p, f, d1_0 + j, d2_0 + k] = C_src[n, m, p, sp_src, sc, s1_0 + j, s2_0 + k]
+                end
+            end
+        elseif d.axis == 2
+            nbr = d.dst_is_hi ? dst_p.y_hi_nbr : dst_p.y_lo_nbr
+            for k in 1:n2, i in 1:n1, f in 1:nf
+                sp_src = _face_to_vol_node(2, side, f, P, Val(ND))
+                for p in 1:Mz, m in 1:My, n in 1:Mx
+                    nbr[n, m, p, f, d1_0 + i, d2_0 + k] = C_src[n, m, p, sp_src, s1_0 + i, sc, s2_0 + k]
+                end
+            end
+        else
+            nbr = d.dst_is_hi ? dst_p.z_hi_nbr : dst_p.z_lo_nbr
+            for j in 1:n2, i in 1:n1, f in 1:nf
+                sp_src = _face_to_vol_node(3, side, f, P, Val(3))
+                for p in 1:Mz, m in 1:My, n in 1:Mx
+                    nbr[n, m, p, f, d1_0 + i, d2_0 + j] = C_src[n, m, p, sp_src, s1_0 + i, s2_0 + j, sc]
+                end
+            end
+        end
+    end
+    return nothing
+end
+
+"""
+    exchange_face_traces!(state::SpeciesState{ND, FT}, grid::HermiteGrid{ND}; bc_type=:outflow)
+
+Exchange boundary face traces of `state` across AMReX patches, periodic wraps,
+and MPI ranks using `AMReX.fill_boundary!` on the chunked face-trace `MultiFab`,
+then apply non-periodic physical domain boundary conditions (`:outflow` or `:reflect`).
+"""
+function exchange_face_traces!(
+        state::SpeciesState{ND, FT},
+        grid::HermiteGrid{ND};
+        bc_type::Symbol = :outflow,
+    ) where {ND, FT <: AbstractFloat}
+    P = grid.P
+    nf = ND == 1 ? 1 : P^(ND - 1)
+    sp = state.species
+    Mx, My, Mz = sp.M
+    nh = Mx * My * Mz
+    per = grid.is_periodic
+
+    if Int(AMReX.parallel_nprocs()) == 1
+        _exchange_local_face_traces!(state, P, nf, nh)
+    else
+        ch = state.chunk_h
+        geom = AMReX.geometry(grid, 0)
+        mf = state.trace_mf
+        for ax in 1:ND
+            c0 = 1
+            while c0 <= nh
+                c1 = min(nh, c0 + ch - 1)
+                nc = c1 - c0 + 1
+                hi_offset = nf * nc
+                _exchange_trace_chunk!(state, mf, geom, ax, c0, nc, hi_offset, P, nf, nh)
+                c0 = c1 + 1
+            end
+        end
+    end
+
+    # 4. Non-periodic physical domain boundary conditions
+    if !all(per)
+        geom = AMReX.geometry(grid, 0)
+        dom = AMReX.domain(geom)
+        drx, dry, drz = AMReX.bounds(dom)
+        xlo, xhi = first(drx), last(drx)
+        ylo, yhi = first(dry), last(dry)
+        zlo, zhi = first(drz), last(drz)
+        for ax in 1:ND
+            per[ax] && continue
+            for patch in state.patches
+                rx, ry, rz = patch.rx, patch.ry, patch.rz
+                nx, ny, nz = length(rx), length(ry), length(rz)
+                C = patch.C
+                if ax == 1
+                    if first(rx) == xlo
+                        _fill_domain_trace_x!(patch.x_lo_nbr, C, 1, 1, P, ny, nz, Val(ND), bc_type)
+                    end
+                    if last(rx) == xhi
+                        _fill_domain_trace_x!(patch.x_hi_nbr, C, nx, P, P, ny, nz, Val(ND), bc_type)
+                    end
+                elseif ax == 2
+                    if first(ry) == ylo
+                        _fill_domain_trace_y!(patch.y_lo_nbr, C, 1, 1, P, nx, nz, Val(ND), bc_type)
+                    end
+                    if last(ry) == yhi
+                        _fill_domain_trace_y!(patch.y_hi_nbr, C, ny, P, P, nx, nz, Val(ND), bc_type)
+                    end
+                else
+                    if first(rz) == zlo
+                        _fill_domain_trace_z!(patch.z_lo_nbr, C, 1, 1, P, nx, ny, bc_type)
+                    end
+                    if last(rz) == zhi
+                        _fill_domain_trace_z!(patch.z_hi_nbr, C, nz, P, P, nx, ny, bc_type)
+                    end
+                end
+            end
+        end
+    end
+    return nothing
+end
+
+function _fill_domain_trace_x!(nbr::Array{FT, 6}, C::Array{FT, 7}, ix::Int, side::Int, P::Int, ny::Int, nz::Int, ::Val{ND}, bc_type::Symbol) where {FT, ND}
+    Mx, My, Mz, nf = size(nbr, 1), size(nbr, 2), size(nbr, 3), size(nbr, 4)
+    is_ref = bc_type === :reflect
+    @inbounds for kz in 1:nz, jy in 1:ny, f in 1:nf
+        sp = _face_to_vol_node(1, side, f, P, Val(ND))
+        for p in 1:Mz, m in 1:My, n in 1:Mx
+            sgn = (is_ref && iseven(n)) ? -one(FT) : one(FT) # n-1 odd -> flip sign under vx -> -vx
+            nbr[n, m, p, f, jy, kz] = sgn * C[n, m, p, sp, ix, jy, kz]
+        end
+    end
+    return nothing
+end
+
+function _fill_domain_trace_y!(nbr::Array{FT, 6}, C::Array{FT, 7}, jy::Int, side::Int, P::Int, nx::Int, nz::Int, ::Val{ND}, bc_type::Symbol) where {FT, ND}
+    Mx, My, Mz, nf = size(nbr, 1), size(nbr, 2), size(nbr, 3), size(nbr, 4)
+    is_ref = bc_type === :reflect
+    @inbounds for kz in 1:nz, ix in 1:nx, f in 1:nf
+        sp = _face_to_vol_node(2, side, f, P, Val(ND))
+        for p in 1:Mz, m in 1:My, n in 1:Mx
+            sgn = (is_ref && iseven(m)) ? -one(FT) : one(FT)
+            nbr[n, m, p, f, ix, kz] = sgn * C[n, m, p, sp, ix, jy, kz]
+        end
+    end
+    return nothing
+end
+
+function _fill_domain_trace_z!(nbr::Array{FT, 6}, C::Array{FT, 7}, kz::Int, side::Int, P::Int, nx::Int, ny::Int, bc_type::Symbol) where {FT}
+    Mx, My, Mz, nf = size(nbr, 1), size(nbr, 2), size(nbr, 3), size(nbr, 4)
+    is_ref = bc_type === :reflect
+    @inbounds for jy in 1:ny, ix in 1:nx, f in 1:nf
+        sp = _face_to_vol_node(3, side, f, P, Val(3))
+        for p in 1:Mz, m in 1:My, n in 1:Mx
+            sgn = (is_ref && iseven(p)) ? -one(FT) : one(FT)
+            nbr[n, m, p, f, ix, jy] = sgn * C[n, m, p, sp, ix, jy, kz]
+        end
+    end
+    return nothing
+end

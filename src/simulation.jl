@@ -1,0 +1,467 @@
+# ==============================================================================
+# High-Level HermiteSimulation Driver & Koshkarov (2020) Benchmark Initializers
+# ==============================================================================
+
+"""
+    HermiteSimulation{ND, FT, P}
+
+Top-level simulation container for `HermiteDG`, bundling the AMReX-backed
+`HermiteGrid`, `GLLBasis`, `MaxwellFields`, per-species `SpeciesState`s,
+time-stepping parameters, and `TimerOutput`.
+"""
+mutable struct HermiteSimulation{ND, FT <: AbstractFloat, P}
+    grid::HermiteGrid{ND}
+    basis::GLLBasis{P, FT}
+    basis_f64::GLLBasis{P, Float64}
+    fields::MaxwellFields{ND}
+    species_states::Vector{SpeciesState{ND, FT}}
+    t::Float64
+    step::Int
+    dt::Float64
+    cfl::Float64
+    wpe_wce::Float64
+    stepper::Symbol
+    maxwell_flux::Symbol
+    bc_type::Symbol
+    adaptive_dt::Bool
+    rtol::Float64
+    atol::Float64
+    rk_cache::RKStageCache{FT}
+    timer::TimerOutput
+end
+
+function HermiteSimulation(;
+        dim::Int = 1,
+        N_cells::Union{Int, Tuple} = (dim == 1 ? (32,) : dim == 2 ? (16, 16) : (8, 8, 8)),
+        x_bounds::Union{Tuple{Real, Real}, Tuple} = (
+            dim == 1 ? ((0.0, 2π),) :
+            dim == 2 ? ((0.0, 2π), (0.0, 2π)) :
+                       ((0.0, 2π), (0.0, 2π), (0.0, 2π))
+        ),
+        species::Vector{HermiteSpecies{FT}},
+        P::Int = 3,
+        max_grid_size::Union{Int, NTuple{3, Int}} = 16,
+        periodic = nothing,
+        wpe_wce::Real = 1.0,
+        cfl::Real = 0.4,
+        stepper::Symbol = :bs32,
+        maxwell_flux::Symbol = :central,
+        bc_type::Symbol = :outflow,
+        adaptive_dt::Bool = false,
+        rtol::Real = 1.0e-5,
+        atol::Real = 1.0e-8,
+        chunk_h::Int = 64,
+    ) where {FT <: AbstractFloat}
+    stepper in (:ssprk3, :bs32, :rk4, :rkf45) ||
+        throw(ArgumentError("Unsupported stepper :$stepper (use :ssprk3, :bs32, :rk4, or :rkf45)"))
+    maxwell_flux in (:central, :upwind) ||
+        throw(ArgumentError("Unsupported maxwell_flux :$maxwell_flux (use :central or :upwind)"))
+    !isempty(species) || throw(ArgumentError("At least one HermiteSpecies is required"))
+
+    nc = N_cells isa Int ? ntuple(_ -> N_cells, Val(dim)) : N_cells
+    xb = (x_bounds isa Tuple{Real, Real}) ? ntuple(_ -> x_bounds, Val(dim)) : x_bounds
+    per = if periodic === nothing
+        ntuple(_ -> true, Val(dim))
+    elseif periodic isa Bool
+        ntuple(_ -> periodic, Val(dim))
+    else
+        periodic
+    end
+
+    grid = HermiteGrid{dim}(
+        nc, xb;
+        P = P, is_periodic = per, max_level = 0, max_grid_size = max_grid_size,
+    )
+    basis = gll_basis(Val(P), FT)
+    basis_f64 = gll_basis(Val(P), Float64)
+    fields = MaxwellFields(grid)
+    states = [SpeciesState(grid, sp; chunk_h = chunk_h) for sp in species]
+
+    sim = HermiteSimulation{dim, FT, P}(
+        grid, basis, basis_f64, fields, states,
+        0.0, 0, 0.0, Float64(cfl), Float64(wpe_wce),
+        stepper, maxwell_flux, bc_type, adaptive_dt,
+        Float64(rtol), Float64(atol), RKStageCache{FT}(), TimerOutput(),
+    )
+    sim.dt = compute_cfl_dt(sim)
+    return sim
+end
+
+"""
+    step!(sim::HermiteSimulation; dt = nothing) -> Float64
+
+Advance `sim` by a single time step using `sim.stepper`.
+"""
+function step!(sim::HermiteSimulation; dt::Union{Nothing, Real} = nothing)::Float64
+    dt_use = dt === nothing ? (sim.dt > 0.0 ? sim.dt : compute_cfl_dt(sim)) : Float64(dt)
+    if sim.stepper === :ssprk3
+        dt_next = ssprk3_step!(sim, dt_use)
+    elseif sim.stepper === :bs32
+        dt_next = bs32_step!(sim, dt_use; adaptive = sim.adaptive_dt, rtol = sim.rtol, atol = sim.atol)
+    elseif sim.stepper === :rk4
+        dt_next = rk4_step!(sim, dt_use)
+    elseif sim.stepper === :rkf45
+        dt_next = rkf45_step!(sim, dt_use)
+    else
+        throw(ArgumentError("Unsupported stepper :$(sim.stepper)"))
+    end
+    sim.dt = dt_next
+    return dt_next
+end
+
+"""
+    run_simulation!(sim::HermiteSimulation, t_end::Real;
+                    dt = nothing, callbacks = AbstractCallback[], max_steps = typemax(Int))
+
+Integrate `sim` from `sim.t` up to `t_end`, invoking any `callbacks` at each step.
+"""
+function run_simulation!(
+        sim::HermiteSimulation,
+        t_end::Real;
+        dt::Union{Nothing, Real} = nothing,
+        callbacks::AbstractVector{<:AbstractCallback} = AbstractCallback[],
+        max_steps::Int = typemax(Int),
+    )
+    t_target = Float64(t_end)
+    for cb in callbacks
+        cb(sim; force = true)
+    end
+    while sim.t < t_target - 1.0e-14 && sim.step < max_steps
+        dt_cand = dt === nothing ? (sim.dt > 0.0 ? sim.dt : compute_cfl_dt(sim)) : Float64(dt)
+        dt_step = min(dt_cand, t_target - sim.t)
+        dt_next = step!(sim; dt = dt_step)
+        if dt === nothing && sim.adaptive_dt
+            sim.dt = min(dt_next, compute_cfl_dt(sim; cfl = 1.0))
+        elseif dt !== nothing
+            sim.dt = Float64(dt)
+        end
+        for cb in callbacks
+            cb(sim)
+        end
+    end
+    for cb in callbacks
+        cb(sim; force = true)
+    end
+    return sim
+end
+
+# ------------------------------------------------------------------------------
+# Field & Species Initialization Helpers
+# ------------------------------------------------------------------------------
+@inline _eval_spatial(val::Real, x::Float64, y::Float64, z::Float64) = Float64(val)
+@inline _eval_spatial(f::Function, x::Float64, y::Float64, z::Float64) = Float64(f(x, y, z))
+
+function _node_xyz(grid::HermiteGrid{ND}, ξ::SVector{P, Float64}, dx::NTuple{3, Float64}, i::Int, j::Int, k::Int, s::Int) where {ND, P}
+    plo = grid.prob_lo
+    if ND == 1
+        x = cell_node_coord(plo[1], dx[1], i, ξ[s])
+        return (x, 0.0, 0.0)
+    elseif ND == 2
+        ax = (s - 1) % P + 1
+        ay = (s - 1) ÷ P + 1
+        x = cell_node_coord(plo[1], dx[1], i, ξ[ax])
+        y = cell_node_coord(plo[2], dx[2], j, ξ[ay])
+        return (x, y, 0.0)
+    else
+        ax = (s - 1) % P + 1
+        rem = (s - 1) ÷ P
+        ay = rem % P + 1
+        az = rem ÷ P + 1
+        x = cell_node_coord(plo[1], dx[1], i, ξ[ax])
+        y = cell_node_coord(plo[2], dx[2], j, ξ[ay])
+        z = cell_node_coord(plo[3], dx[3], k, ξ[az])
+        return (x, y, z)
+    end
+end
+
+"""
+    init_fields!(sim; Ex=0, Ey=0, Ez=0, Bx=0, By=0, Bz=0)
+
+Initialize electromagnetic fields from scalars or functions `(x, y, z) -> val`.
+"""
+function init_fields!(
+        sim::HermiteSimulation{ND, FT, P};
+        Ex = 0.0, Ey = 0.0, Ez = 0.0,
+        Bx = 0.0, By = 0.0, Bz = 0.0,
+    ) where {ND, FT, P}
+    grid = sim.grid
+    dx = AMReX.cell_sizes(grid, 0)
+    ξ = sim.basis_f64.ξ
+    nn = P^ND
+    pairs = (
+        (sim.fields.Ex, Ex), (sim.fields.Ey, Ey), (sim.fields.Ez, Ez),
+        (sim.fields.Bx, Bx), (sim.fields.By, By), (sim.fields.Bz, Bz),
+    )
+    for (mf, fn) in pairs
+        AMReX.each_fab(mf) do _, vbx, arr
+            rx, ry, rz = AMReX.bounds(vbx)
+            @inbounds for k in rz, j in ry, i in rx, s in 1:nn
+                x, y, z = _node_xyz(grid, ξ, dx, i, j, k, s)
+                arr[i, j, k, s] = _eval_spatial(fn, x, y, z)
+            end
+        end
+    end
+    fill_em_ghosts!(sim.fields, grid; bc_type = sim.bc_type)
+    return sim
+end
+
+"""
+    init_maxwellian!(sim, species_idx::Int; density=1.0, Vx=0.0, Vy=0.0, Vz=0.0, vTx=nothing, vTy=nothing, vTz=nothing)
+
+Initialize species `species_idx` to a (possibly spatially varying) shifted
+anisotropic Maxwellian using `maxwellian_hermite_coeff` (Koshkarov Eq. 104).
+Defaults `vT_β = alpha_β / √2`.
+"""
+function init_maxwellian!(
+        sim::HermiteSimulation{ND, FT, P},
+        species_idx::Int;
+        density = 1.0,
+        Vx = 0.0, Vy = 0.0, Vz = 0.0,
+        vTx = nothing, vTy = nothing, vTz = nothing,
+    ) where {ND, FT, P}
+    grid = sim.grid
+    dx = AMReX.cell_sizes(grid, 0)
+    ξ = sim.basis_f64.ξ
+    nn = P^ND
+    st = sim.species_states[species_idx]
+    sp = st.species
+    Mx, My, Mz = sp.M
+    vTx_f = vTx === nothing ? Float64(sp.alpha[1]) / sqrt(2.0) : vTx
+    vTy_f = vTy === nothing ? Float64(sp.alpha[2]) / sqrt(2.0) : vTy
+    vTz_f = vTz === nothing ? Float64(sp.alpha[3]) / sqrt(2.0) : vTz
+
+    for patch in st.patches
+        C = patch.C
+        rx, ry, rz = patch.rx, patch.ry, patch.rz
+        nx, ny, nz = length(rx), length(ry), length(rz)
+        @inbounds for kz in 1:nz, jy in 1:ny, ix in 1:nx
+            ig = first(rx) + ix - 1
+            jg = first(ry) + jy - 1
+            kg = first(rz) + kz - 1
+            for s in 1:nn
+                x, y, z = _node_xyz(grid, ξ, dx, ig, jg, kg, s)
+                dens = _eval_spatial(density, x, y, z)
+                V = (_eval_spatial(Vx, x, y, z), _eval_spatial(Vy, x, y, z), _eval_spatial(Vz, x, y, z))
+                vT = (_eval_spatial(vTx_f, x, y, z), _eval_spatial(vTy_f, x, y, z), _eval_spatial(vTz_f, x, y, z))
+                for p in 1:Mz, m in 1:My, n in 1:Mx
+                    C[n, m, p, s, ix, jy, kz] = FT(
+                        maxwellian_hermite_coeff(n - 1, m - 1, p - 1, dens, V, vT, sp.u, sp.alpha),
+                    )
+                end
+            end
+        end
+    end
+    return sim
+end
+
+"""
+    reverse_time_state!(sim)
+
+Apply the Vlasov-Maxwell time-reversal transformation (Koshkarov Sec. 8.1):
+`f^s(x, v) -> f^s(x, -v)` (exact when `u^s == 0`, flipping sign of modes with
+odd `n + m + p`) and `B -> -B`.
+"""
+function reverse_time_state!(sim::HermiteSimulation)
+    for st in sim.species_states
+        sp = st.species
+        all(iszero, sp.u) || throw(ArgumentError("reverse_time_state! requires u == (0,0,0) for species :$(sp.name)"))
+        Mx, My, Mz = sp.M
+        for patch in st.patches
+            C = patch.C
+            nx, ny, nz = length(patch.rx), length(patch.ry), length(patch.rz)
+            @inbounds for kz in 1:nz, jy in 1:ny, ix in 1:nx, s in 1:patch.n_nodes
+                for p in 1:Mz, m in 1:My, n in 1:Mx
+                    if isodd((n - 1) + (m - 1) + (p - 1))
+                        C[n, m, p, s, ix, jy, kz] = -C[n, m, p, s, ix, jy, kz]
+                    end
+                end
+            end
+        end
+    end
+    AMReX.scale!(sim.fields.Bx, -1.0)
+    AMReX.scale!(sim.fields.By, -1.0)
+    AMReX.scale!(sim.fields.Bz, -1.0)
+    return sim
+end
+
+# ------------------------------------------------------------------------------
+# Koshkarov et al. (2020) Section 8 Standard Benchmarks
+# ------------------------------------------------------------------------------
+
+"""
+    init_whistler_1d3v!(; Nx=50, P=3, Nv=(9,9,9), nu=1.0, maxwell_flux=:central, stepper=:bs32, kwargs...)
+
+Construct and initialize the 1D3V Whistler temperature-anisotropy instability
+benchmark from Koshkarov et al. (2020), Sec. 8.2:
+- `Lx = 2π`, `Bx = 1`, `ωpe/ωce = 4`, `mi/me = 1836`
+- `vTe = (0.056, 0.125, 0.125)`, `vTi = 0.125 / √1836`
+- Electron current perturbation `jxe(x) = 1e-3 cos(x)` via `C_{1,0,0}^e`
+- Theoretical linear growth rate `γ ≈ 0.035`.
+"""
+function init_whistler_1d3v!(;
+        Nx::Int = 50,
+        P::Int = 3,
+        Nv::NTuple{3, Int} = (9, 9, 9),
+        nu::Real = 1.0,
+        max_grid_size::Int = 32,
+        maxwell_flux::Symbol = :central,
+        stepper::Symbol = :bs32,
+        FT::Type{<:AbstractFloat} = Float64,
+        eps_j::Real = 1.0e-3,
+    )
+    mi_me = 1836.0
+    vTe = (0.056, 0.125, 0.125)
+    vTi = (0.125 / sqrt(mi_me), 0.125 / sqrt(mi_me), 0.125 / sqrt(mi_me))
+    αe = ntuple(d -> sqrt(2.0) * vTe[d], Val(3))
+    αi = ntuple(d -> sqrt(2.0) * vTi[d], Val(3))
+    coll = nu > 0 ? KoshkarovCubicCollisions(nu) : NoCollisions()
+
+    sp_e = HermiteSpecies(:e; q = -1.0, m = 1.0, Nv = Nv, alpha = αe, collisions = coll, FT = FT)
+    sp_i = HermiteSpecies(:i; q =  1.0, m = mi_me, Nv = Nv, alpha = αi, collisions = coll, FT = FT)
+
+    sim = HermiteSimulation(;
+        dim = 1, N_cells = (Nx,), x_bounds = ((0.0, 2π),),
+        species = [sp_e, sp_i], P = P, max_grid_size = max_grid_size,
+        wpe_wce = 4.0, stepper = stepper, maxwell_flux = maxwell_flux,
+    )
+
+    init_fields!(sim; Bx = 1.0)
+    init_maxwellian!(sim, 1; density = 1.0)
+    init_maxwellian!(sim, 2; density = 1.0)
+
+    # Seed transverse electron current perturbation j_y^e(x) = eps_j * cos(x) via C_{0,1,0}^e
+    # to excite right-hand circularly polarized electromagnetic Whistler modes along x.
+    # J_y^e = q_e * α_x α_y α_z * (α_y / √2) * C_{0,1,0}^e
+    st_e = sim.species_states[1]
+    dx = AMReX.cell_sizes(sim.grid, 0)
+    ξ = sim.basis_f64.ξ
+    c010_amp = Float64(eps_j) * sqrt(2.0) / (Float64(sp_e.q) * αe[1] * αe[2] * αe[2] * αe[3])
+    for patch in st_e.patches
+        C = patch.C
+        rx = patch.rx
+        @inbounds for ix in 1:length(rx), s in 1:P
+            x = cell_node_coord(sim.grid.prob_lo[1], dx[1], first(rx) + ix - 1, ξ[s])
+            C[1, 2, 1, s, ix, 1, 1] = FT(c010_amp * cos(x))
+        end
+    end
+    compute_moments!(sim.fields, sim.species_states, sim.grid)
+    return sim
+end
+
+"""
+    init_tearing_2d3v!(; Nx=128, Ny=36, P=3, Nv=(9,9,9), nu=1.0, kwargs...)
+
+Construct and initialize the 2D3V double Harris-sheet tearing instability
+benchmark from Koshkarov et al. (2020), Sec. 8.3 (4 species: `e1, e2, i1, i2`).
+"""
+function init_tearing_2d3v!(;
+        Nx::Int = 64,
+        Ny::Int = 24,
+        P::Int = 3,
+        Nv::NTuple{3, Int} = (5, 5, 5),
+        nu::Real = 1.0,
+        max_grid_size::Int = 16,
+        maxwell_flux::Symbol = :central,
+        stepper::Symbol = :bs32,
+        FT::Type{<:AbstractFloat} = Float64,
+    )
+    mi_me = 256.0
+    wpe_wce = 2.0
+    Vze1 = -1.0 / (32.0 * sqrt(3.0))
+    Vze2 = -Vze1
+    Vzi1 =  1.0 / (16.0 * sqrt(3.0))
+    Vzi2 = -Vzi1
+    # From Ti/Te = 2, mi/me = 256, ωpe/ωce = 2, vTi/(ωci λ) = 1 and Harris equilibrium:
+    # Ly = 4π λ = 64π / √3 => λ = 16 / √3
+    λ = 16.0 / sqrt(3.0)
+    Lx = 200.0
+    Ly = 4.0 * pi * λ
+    ωci = 1.0 / (mi_me * wpe_wce)
+    vTi = ωci * λ
+    vTe = vTi * sqrt(mi_me / 2.0)
+    αe = (sqrt(2.0) * vTe, sqrt(2.0) * vTe, sqrt(2.0) * vTe)
+    αi = (sqrt(2.0) * vTi, sqrt(2.0) * vTi, sqrt(2.0) * vTi)
+    coll = nu > 0 ? KoshkarovCubicCollisions(nu) : NoCollisions()
+
+    sp_e1 = HermiteSpecies(:e1; q = -1.0, m = 1.0, Nv = Nv, u = (0.0, 0.0, Vze1), alpha = αe, collisions = coll, FT = FT)
+    sp_e2 = HermiteSpecies(:e2; q = -1.0, m = 1.0, Nv = Nv, u = (0.0, 0.0, Vze2), alpha = αe, collisions = coll, FT = FT)
+    sp_i1 = HermiteSpecies(:i1; q =  1.0, m = mi_me, Nv = Nv, u = (0.0, 0.0, Vzi1), alpha = αi, collisions = coll, FT = FT)
+    sp_i2 = HermiteSpecies(:i2; q =  1.0, m = mi_me, Nv = Nv, u = (0.0, 0.0, Vzi2), alpha = αi, collisions = coll, FT = FT)
+
+    sim = HermiteSimulation(;
+        dim = 2, N_cells = (Nx, Ny), x_bounds = ((0.0, Lx), (0.0, Ly)),
+        species = [sp_e1, sp_e2, sp_i1, sp_i2], P = P, max_grid_size = max_grid_size,
+        wpe_wce = wpe_wce, stepper = stepper, maxwell_flux = maxwell_flux,
+    )
+
+    kx = 2π / Lx
+    ky = 2π / Ly
+    δB = 1.0e-3
+    init_fields!(
+        sim;
+        Bx = (x, y, z) -> -δB * ky * sin(kx * x) * sin(ky * y),
+        By = (x, y, z) -> tanh((x - 0.25 * Lx) / λ) - tanh((x - 0.75 * Lx) / λ) - 1.0 - δB * kx * cos(kx * x) * cos(ky * y),
+        Bz = 1.0,
+    )
+    n1 = (x, y, z) -> sech((x - 0.25 * Lx) / λ)^2
+    n2 = (x, y, z) -> sech((x - 0.75 * Lx) / λ)^2
+    init_maxwellian!(sim, 1; density = n1, Vz = Vze1)
+    init_maxwellian!(sim, 2; density = n2, Vz = Vze2)
+    init_maxwellian!(sim, 3; density = n1, Vz = Vzi1)
+    init_maxwellian!(sim, 4; density = n2, Vz = Vzi2)
+    compute_moments!(sim.fields, sim.species_states, sim.grid)
+    return sim
+end
+
+"""
+    init_orszag_tang_2d3v!(; Nx=64, Ny=64, P=3, Nv=(7,7,7), nu=1.0, kwargs...)
+
+Construct and initialize the 2D3V Orszag-Tang magnetized plasma turbulence
+benchmark from Koshkarov et al. (2020), Sec. 8.4.
+"""
+function init_orszag_tang_2d3v!(;
+        Nx::Int = 64,
+        Ny::Int = 64,
+        P::Int = 3,
+        Nv::NTuple{3, Int} = (7, 7, 7),
+        nu::Real = 1.0,
+        Lx::Real = 50.0,
+        Ly::Real = 50.0,
+        max_grid_size::Int = 16,
+        maxwell_flux::Symbol = :central,
+        stepper::Symbol = :bs32,
+        FT::Type{<:AbstractFloat} = Float64,
+    )
+    mi_me = 25.0
+    wpe_wce = 2.0
+    va = 0.1
+    δB = 0.2
+    αe = (0.25, 0.25, 0.25)
+    αi = (0.05, 0.05, 0.05)
+    coll = nu > 0 ? KoshkarovCubicCollisions(nu) : NoCollisions()
+
+    sp_e = HermiteSpecies(:e; q = -1.0, m = 1.0, Nv = Nv, alpha = αe, collisions = coll, FT = FT)
+    sp_i = HermiteSpecies(:i; q =  1.0, m = mi_me, Nv = Nv, alpha = αi, collisions = coll, FT = FT)
+
+    sim = HermiteSimulation(;
+        dim = 2, N_cells = (Nx, Ny), x_bounds = ((0.0, Float64(Lx)), (0.0, Float64(Ly))),
+        species = [sp_e, sp_i], P = P, max_grid_size = max_grid_size,
+        wpe_wce = wpe_wce, stepper = stepper, maxwell_flux = maxwell_flux,
+    )
+
+    kx = 2π / Float64(Lx)
+    ky = 2π / Float64(Ly)
+    init_fields!(
+        sim;
+        Bx = (x, y, z) -> -δB * sin(ky * y + 4.1),
+        By = (x, y, z) ->  δB * sin(2.0 * kx * x + 2.3),
+        Bz = 1.0,
+    )
+    Vxe = (x, y, z) -> -δB * va * sin(ky * y + 0.5)
+    Vye = (x, y, z) ->  δB * va * sin(kx * x + 1.4)
+    Vze = (x, y, z) -> -(δB / wpe_wce) * (2.0 * kx * cos(2.0 * kx * x + 2.3) + ky * cos(ky * y + 4.1))
+    init_maxwellian!(sim, 1; density = 1.0, Vx = Vxe, Vy = Vye, Vz = Vze)
+    init_maxwellian!(sim, 2; density = 1.0, Vx = Vxe, Vy = Vye, Vz = 0.0)
+    compute_moments!(sim.fields, sim.species_states, sim.grid)
+    return sim
+end

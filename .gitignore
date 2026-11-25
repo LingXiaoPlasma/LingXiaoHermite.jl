@@ -1,0 +1,11 @@
+Manifest.toml
+*.jld2
+*.vtr
+*.vtu
+plt*/
+Backtrace.*
+*.jl.cov
+*.jl.*.cov
+*.jl.mem
+docs/build/
+docs/site/
