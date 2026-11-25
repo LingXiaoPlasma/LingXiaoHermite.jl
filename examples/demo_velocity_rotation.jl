@@ -1,5 +1,5 @@
-# HermiteDG.jl Demonstration 1: Velocity Space Rotation & Gyration
-# Ported from LingXiaoXDG.jl/examples/demo_velocity_rotation.jl
+# LingXiaoHermite.jl Demonstration 1: Velocity Space Rotation & Gyration
+# Ported from LingXiaoBoltzX.jl/examples/demo_velocity_rotation.jl
 #
 # Physics: An off-center Maxwellian ion beam in (vx, vy) gyrates under a uniform
 # perpendicular magnetic field B = (0, 0, B0) at cyclotron frequency Ω = q B0 / m.
@@ -7,7 +7,7 @@
 include(joinpath(@__DIR__, "example_utils.jl"))
 
 using AMReX
-using HermiteDG
+using LingXiaoHermite
 
 function _vlasov_only_ssprk3_step!(sim::HermiteSimulation, dt::Float64)
     st = sim.species_states[1]

@@ -1,6 +1,6 @@
 using Test
 using LinearAlgebra
-using HermiteDG
+using LingXiaoHermite
 
 @testset "GLL Basis & AW Hermite Operators" begin
     @testset "GLL Basis SBP & AMR Identities (P = 1..5)" begin

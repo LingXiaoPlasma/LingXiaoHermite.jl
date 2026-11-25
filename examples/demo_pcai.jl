@@ -1,5 +1,5 @@
-# HermiteDG.jl Demonstration 5: Proton Cyclotron Anisotropy Instability (PCAI)
-# Ported from LingXiaoXDG.jl/examples/demo_pcai.jl (full-kinetic 2-species version)
+# LingXiaoHermite.jl Demonstration 5: Proton Cyclotron Anisotropy Instability (PCAI)
+# Ported from LingXiaoBoltzX.jl/examples/demo_pcai.jl (full-kinetic 2-species version)
 #
 # Physics: Bi-Maxwellian proton plasma (β_∥i = 1, T_⊥i/T_∥i = 3, kd_i = 2π/10.5)
 # with isotropic neutralizing electrons in guide field Bx = 1. Left-hand
@@ -9,7 +9,7 @@
 include(joinpath(@__DIR__, "example_utils.jl"))
 
 using AMReX
-using HermiteDG
+using LingXiaoHermite
 using Statistics: mean
 
 function setup_pcai_demo(;
@@ -26,7 +26,7 @@ function setup_pcai_demo(;
         nu::Real = 1.0,
         FT::Type = Float64,
     )
-    # Ion inertial length d_i = √(mi/me) d_e; match kd_i = 2π / 10.5 from FLEKS/LingXiaoXDG
+    # Ion inertial length d_i = √(mi/me) d_e; match kd_i = 2π / 10.5 from FLEKS/LingXiaoBoltzX
     di = sqrt(Float64(mi_me))
     L = 10.5 * di
     k = 2π / L

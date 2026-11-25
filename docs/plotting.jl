@@ -1,5 +1,5 @@
-# CairoMakie plotting recipes for HermiteDG.jl documentation figures
-# Mirrors LingXiaoXDG.jl/docs/plotting.jl + adds Koshkarov (2020) benchmark plots.
+# CairoMakie plotting recipes for LingXiaoHermite.jl documentation figures
+# Mirrors LingXiaoBoltzX.jl/docs/plotting.jl + adds Koshkarov (2020) benchmark plots.
 
 module PlottingRecipes
 
@@ -86,7 +86,7 @@ function plot_demo_landau_damping(res, output_png::String)
 
     ax1 = Axis(fig[1, 1], title = L"(a) Landau Damping $|E_x(t)|$",
         xlabel = L"Time $t / \omega_{p}^{-1}$", ylabel = L"|E_x(t)|", yscale = log10)
-    lines!(ax1, res.times, max.(res.E_history, 1.0e-10), color = SET2[3], linewidth = 2.6, label = "HermiteDG")
+    lines!(ax1, res.times, max.(res.E_history, 1.0e-10), color = SET2[3], linewidth = 2.6, label = "LingXiaoHermite")
     theory_line = [res.E_history[1] * exp(-res.gamma_theory * t) for t in res.times]
     lines!(ax1, res.times, theory_line, color = SET2[2], linestyle = :dash, linewidth = 2.2, label = L"Theory ($\gamma_L = %$(res.gamma_theory)$)")
     axislegend(ax1, position = :rt, backgroundcolor = (:white, 0.75))
@@ -157,7 +157,7 @@ function plot_demo_pcai(res, output_png::String)
 
     ax2 = Axis(fig[1, 3], title = L"(b) Ion velocity $|\delta U_i|$",
         xlabel = L"t \; [\Omega_{ci}^{-1}]", ylabel = L"|\delta U_i| / v_A", yscale = log10)
-    lines!(ax2, res.t, max.(res.dU, 1.0e-8), color = SET2[3], linewidth = 2.4, label = "HermiteDG")
+    lines!(ax2, res.t, max.(res.dU, 1.0e-8), color = SET2[3], linewidth = 2.4, label = "LingXiaoHermite")
     _linear_overlay!(ax2, res.t, res.dU, res.gamma_ref; label = L"linear theory: $\gamma = %$(res.gamma_ref)$")
     axislegend(ax2, position = :rb, backgroundcolor = (:white, 0.78))
 
@@ -170,7 +170,7 @@ function plot_demo_pcai(res, output_png::String)
 
     ax4 = Axis(fig[2, 3], title = L"(d) Transverse magnetic field $|\delta B_\perp|$",
         xlabel = L"t \; [\Omega_{ci}^{-1}]", ylabel = L"|\delta B_\perp| / B_0", yscale = log10)
-    lines!(ax4, res.t, max.(res.dB, 1.0e-8), color = SET2[1], linewidth = 2.4, label = "HermiteDG")
+    lines!(ax4, res.t, max.(res.dB, 1.0e-8), color = SET2[1], linewidth = 2.4, label = "LingXiaoHermite")
     _linear_overlay!(ax4, res.t, res.dB, res.gamma_ref; label = L"linear theory: $\gamma = %$(res.gamma_ref)$")
     axislegend(ax4, position = :rb, backgroundcolor = (:white, 0.78))
 
@@ -232,7 +232,7 @@ function plot_demo_whistler_1d3v(res, output_png::String)
     ax1 = Axis(fig[1, 1], title = L"(a) Fourier Mode $|\hat{B}_z(k=1)|$ (Fig. 5 left)",
         xlabel = L"t \; [\omega_{ce}^{-1}]", ylabel = L"|\hat{B}_z(1)|", yscale = log10)
     b1 = max.(res.bz_k1, 1.0e-12)
-    lines!(ax1, res.t, b1, color = SET2[1], linewidth = 2.5, label = "HermiteDG (N_DG=2)")
+    lines!(ax1, res.t, b1, color = SET2[1], linewidth = 2.5, label = "LingXiaoHermite (N_DG=2)")
     idx_ref = argmin(abs.(res.t .- 110.0))
     t_lin = res.t[(res.t .>= 50.0) .& (res.t .<= 175.0)]
     b_lin = b1[idx_ref] .* exp.(res.gamma_theory .* (t_lin .- res.t[idx_ref]))

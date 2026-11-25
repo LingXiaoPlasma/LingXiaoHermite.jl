@@ -1,5 +1,5 @@
-# HermiteDG.jl Demonstration 4: Circularly Polarized Alfvén Wave Propagation
-# Ported from LingXiaoXDG.jl/examples/demo_alfven_wave.jl
+# LingXiaoHermite.jl Demonstration 4: Circularly Polarized Alfvén Wave Propagation
+# Ported from LingXiaoBoltzX.jl/examples/demo_alfven_wave.jl
 #
 # Physics: Finite-amplitude circularly polarized Alfvén wave propagating along
 # a uniform guide field Bx = B0 in a 1D3V two-species (electron + ion) plasma.
@@ -7,7 +7,7 @@
 include(joinpath(@__DIR__, "example_utils.jl"))
 
 using AMReX
-using HermiteDG
+using LingXiaoHermite
 
 function setup_alfven_wave(;
         Nx::Integer = 16,

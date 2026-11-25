@@ -1,11 +1,11 @@
 # API Reference
 
-Complete reference for all exported types and functions in `HermiteDG.jl`.
+Complete reference for all exported types and functions in `LingXiaoHermite.jl`.
 
 ## Entry Points & Simulation Driver
 
 ```@docs
-HermiteDG
+LingXiaoHermite
 HermiteSimulation
 step!
 run_simulation!

@@ -2,10 +2,10 @@
 
 ## Installation
 
-`HermiteDG.jl` depends on the local [`AMReX.jl`](https://github.com/henry2004y/AMReX.jl) package (configured via `[sources]` in `Project.toml`). From the workspace root:
+`LingXiaoHermite.jl` depends on the local [`AMReX.jl`](https://github.com/henry2004y/AMReX.jl) package (configured via `[sources]` in `Project.toml`). From the workspace root:
 
 ```bash
-julia --project=HermiteDG.jl -e 'using Pkg; Pkg.instantiate()'
+julia --project=LingXiaoHermite.jl -e 'using Pkg; Pkg.instantiate()'
 ```
 
 ## Running the Test Suite
@@ -13,15 +13,15 @@ julia --project=HermiteDG.jl -e 'using Pkg; Pkg.instantiate()'
 Run the full single-rank test suite (basis/Hermite unit tests, 1D/2D/3D conservation, Koshkarov Sec. 8.1 spatial convergence, Koshkarov Sec. 8.2 Whistler instability, and I/O/checkpointing):
 
 ```bash
-julia --project=HermiteDG.jl -e 'using Pkg; Pkg.test()'
+julia --project=LingXiaoHermite.jl -e 'using Pkg; Pkg.test()'
 ```
 
 Run the 2-rank MPI parity test using the MPICH launcher bundled with `AMReX_jll`:
 
 ```bash
-julia --project=HermiteDG.jl -e '
+julia --project=LingXiaoHermite.jl -e '
 using AMReX
-run(`$(AMReX.AMReX_jll.MPICH_jll.mpiexec()) -n 2 $(Base.julia_cmd()) --project=HermiteDG.jl HermiteDG.jl/test/test_mpi_parity.jl`)
+run(`$(AMReX.AMReX_jll.MPICH_jll.mpiexec()) -n 2 $(Base.julia_cmd()) --project=LingXiaoHermite.jl LingXiaoHermite.jl/test/test_mpi_parity.jl`)
 '
 ```
 
@@ -33,7 +33,7 @@ run(`$(AMReX.AMReX_jll.MPICH_jll.mpiexec()) -n 2 $(Base.julia_cmd()) --project=H
 4. **Integrate in time** using `step!` or `run_simulation!` with `SummaryCallback`, `PlotfileCallback`, and `CheckpointCallback`.
 
 ```julia
-using AMReX, HermiteDG
+using AMReX, LingXiaoHermite
 
 AMReX.amrex_init(false)
 try

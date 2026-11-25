@@ -1,5 +1,5 @@
-# HermiteDG.jl Demonstration 2: Collisionless Kinetic Landau Damping
-# Ported from LingXiaoXDG.jl/examples/demo_landau_damping.jl
+# LingXiaoHermite.jl Demonstration 2: Collisionless Kinetic Landau Damping
+# Ported from LingXiaoBoltzX.jl/examples/demo_landau_damping.jl
 #
 # Physics: Electrostatic Langmuir wave damping in 1D1V (exact Vlasov-Poisson via
 # 1D Ampère's law ∂t Ex = -Jx with immobile neutralizing background).
@@ -8,7 +8,7 @@
 include(joinpath(@__DIR__, "example_utils.jl"))
 
 using AMReX
-using HermiteDG
+using LingXiaoHermite
 
 function setup_landau_damping(;
         Nx::Integer = 16,

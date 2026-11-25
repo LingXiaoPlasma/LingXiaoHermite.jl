@@ -1,4 +1,4 @@
-# HermiteDG.jl
+# LingXiaoHermite.jl
 
 Multi-dimensional (**1D3V / 2D3V / 3D3V**) asymmetrically-weighted (AW) **Hermite–Discontinuous Galerkin (DG) Vlasov–Maxwell** solver in Julia, built on top of [`AMReX.jl`](../AMReX.jl).
 
@@ -16,11 +16,11 @@ Follows Koshkarov et al. (2020) (*"The multi-dimensional Hermite-discontinuous G
 
 ```bash
 # Single-rank unit, conservation, convergence, Whistler, and I/O tests
-julia --project=HermiteDG.jl -e 'using Pkg; Pkg.instantiate(); Pkg.test()'
+julia --project=LingXiaoHermite.jl -e 'using Pkg; Pkg.instantiate(); Pkg.test()'
 
 # 2-rank MPI parity test
-julia --project=HermiteDG.jl -e '
+julia --project=LingXiaoHermite.jl -e '
 using AMReX
-run(`$(AMReX.AMReX_jll.MPICH_jll.mpiexec()) -n 2 $(Base.julia_cmd()) --project=HermiteDG.jl HermiteDG.jl/test/test_mpi_parity.jl`)
+run(`$(AMReX.AMReX_jll.MPICH_jll.mpiexec()) -n 2 $(Base.julia_cmd()) --project=LingXiaoHermite.jl LingXiaoHermite.jl/test/test_mpi_parity.jl`)
 '
 ```

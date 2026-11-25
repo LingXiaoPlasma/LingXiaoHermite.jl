@@ -1,14 +1,14 @@
 using Test
 using Printf
 using AMReX
-using HermiteDG
+using LingXiaoHermite
 
 if !AMReX.amrex_initialized()
     AMReX.amrex_init(false)
 end
 
 try
-    @testset "HermiteDG.jl Full Test Suite" begin
+    @testset "LingXiaoHermite.jl Full Test Suite" begin
         include("test_basis_and_hermite.jl")
         include("test_conservation.jl")
         include("test_convergence.jl")

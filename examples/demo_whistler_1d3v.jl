@@ -9,7 +9,7 @@
 include(joinpath(@__DIR__, "example_utils.jl"))
 
 using AMReX
-using HermiteDG
+using LingXiaoHermite
 using Printf
 
 function _bz_fourier_k1(sim::HermiteSimulation{1, FT, P}) where {FT, P}

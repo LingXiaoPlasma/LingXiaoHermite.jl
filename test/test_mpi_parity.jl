@@ -1,6 +1,6 @@
 using Test
 using AMReX
-using HermiteDG
+using LingXiaoHermite
 
 # 2-rank MPI parity test (launched via AMReX_jll.MPICH_jll.mpiexec() -n 2)
 if !AMReX.amrex_initialized()
@@ -11,7 +11,7 @@ try
     nprocs = Int(AMReX.parallel_nprocs())
     rank = Int(AMReX.parallel_myproc())
 
-    @testset "HermiteDG MPI Parity (nprocs = $nprocs, rank = $rank)" begin
+    @testset "LingXiaoHermite MPI Parity (nprocs = $nprocs, rank = $rank)" begin
         # 1D3V multi-patch run distributed across MPI ranks
         sp_e = HermiteSpecies(:e; q = -1.0, m = 1.0, Nv = (4, 4, 4), alpha = (0.2, 0.2, 0.2),
                               collisions = KoshkarovCubicCollisions(0.5))

@@ -5,7 +5,7 @@
 """
     HermiteSimulation{ND, FT, P}
 
-Top-level simulation container for `HermiteDG`, bundling the AMReX-backed
+Top-level simulation container for `LingXiaoHermite`, bundling the AMReX-backed
 `HermiteGrid`, `GLLBasis`, `MaxwellFields`, per-species `SpeciesState`s,
 time-stepping parameters, and `TimerOutput`.
 """

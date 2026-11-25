@@ -1,6 +1,6 @@
 using Test
 using AMReX
-using HermiteDG
+using LingXiaoHermite
 
 # Compute transverse k=1 Fourier envelope √(|B̂y(1)|² + |B̂z(1)|²) (eliminates phase oscillation)
 function _bperp_mode1(sim)

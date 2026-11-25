@@ -1,6 +1,6 @@
 using Test
 using AMReX
-using HermiteDG
+using LingXiaoHermite
 
 @testset "I/O, Checkpoints, VTK & Callbacks" begin
     sp_e = HermiteSpecies(:e; q = -1.0, m = 1.0, Nv = (3, 3, 3), alpha = (0.2, 0.2, 0.2))

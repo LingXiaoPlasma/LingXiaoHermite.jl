@@ -1,4 +1,4 @@
-name = "HermiteDG"
+name = "LingXiaoHermite"
 uuid = "c8d5a210-9e4b-4c23-8b6d-4f7e3a9c2b51"
 version = "0.1.0"
 authors = ["Hongyang Zhou <hyzhou@umich.edu>"]
@@ -19,7 +19,7 @@ TimerOutputs = "a759f4b9-e2f1-59dc-863e-4aeb61b1ea8f"
 WriteVTK = "64499a7a-5c06-52f2-abe2-ccb03c286192"
 
 [sources]
-AMReX = {path = "/home/hyzhou/simulation/amrex-pic-julia/AMReX.jl"}
+AMReX = {path = "../AMReX.jl"}
 
 [compat]
 AMReX = "0.1"

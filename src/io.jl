@@ -398,7 +398,7 @@ function write_vtk_fields(filename::AbstractString, sim)
 end
 
 # ------------------------------------------------------------------------------
-# Callbacks (matching LingXiaoXDG.jl interface)
+# Callbacks (matching LingXiaoBoltzX.jl interface)
 # ------------------------------------------------------------------------------
 "Abstract supertype for `run_simulation!` step callbacks."
 abstract type AbstractCallback end

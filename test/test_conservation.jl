@@ -1,5 +1,5 @@
 using Test
-using HermiteDG
+using LingXiaoHermite
 
 @testset "Conservation Laws & Multi-Dimensional Sanity" begin
     @testset "1D3V Particle & Energy Conservation (Central Maxwell + Cubic Collisions)" begin

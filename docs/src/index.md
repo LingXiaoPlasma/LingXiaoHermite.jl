@@ -1,12 +1,12 @@
 ```@meta
-CurrentModule = HermiteDG
+CurrentModule = LingXiaoHermite
 ```
 
-# HermiteDG.jl
+# LingXiaoHermite.jl
 
-**`HermiteDG.jl`** is a multi-dimensional (**1D3V / 2D3V / 3D3V**) asymmetrically-weighted (AW) **Hermite–Discontinuous Galerkin (DG) Vlasov–Maxwell** solver in Julia, built on top of [`AMReX.jl`](https://github.com/henry2004y/AMReX.jl).
+**`LingXiaoHermite.jl`** is a multi-dimensional (**1D3V / 2D3V / 3D3V**) asymmetrically-weighted (AW) **Hermite–Discontinuous Galerkin (DG) Vlasov–Maxwell** solver in Julia, built on top of [`AMReX.jl`](https://github.com/henry2004y/AMReX.jl).
 
-Following **Koshkarov et al. (2020)** (*"The multi-dimensional Hermite-discontinuous Galerkin method for the Vlasov-Maxwell equations"*, SPS-DG) — while replacing modal triple-integral contractions with a **nodal Gauss-Lobatto-Legendre (GLL) tensor-product DG** discretization in physical space (no Fourier/spectral spatial discretization) — `HermiteDG.jl` provides:
+Following **Koshkarov et al. (2020)** (*"The multi-dimensional Hermite-discontinuous Galerkin method for the Vlasov-Maxwell equations"*, SPS-DG) — while replacing modal triple-integral contractions with a **nodal Gauss-Lobatto-Legendre (GLL) tensor-product DG** discretization in physical space (no Fourier/spectral spatial discretization) — `LingXiaoHermite.jl` provides:
 
 - **Intrinsic fluid–kinetic coupling**: low-order AW Hermite modes directly represent fluid density, current, and pressure while higher modes capture kinetic wave–particle resonances.
 - **Exact algebraic moments & single-mode Maxwellians**: zero velocity-space quadrature is needed for $\rho$, $\mathbf{J}$, or kinetic energy, and any Maxwellian matched to $\alpha_\beta^s = \sqrt{2}\,v_{T\beta}^s$ is represented by a single mode $C_{0,0,0}^s$.
@@ -18,7 +18,7 @@ Following **Koshkarov et al. (2020)** (*"The multi-dimensional Hermite-discontin
 
 ```julia
 using AMReX
-using HermiteDG
+using LingXiaoHermite
 
 AMReX.amrex_init(false)
 try

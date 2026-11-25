@@ -1,22 +1,22 @@
 using Documenter
 using DocumenterVitepress
 using AMReX
-using HermiteDG
+using LingXiaoHermite
 
 !AMReX.amrex_initialized() && AMReX.amrex_init(false)
 
-DocMeta.setdocmeta!(HermiteDG, :DocTestSetup, :(using AMReX, HermiteDG); recursive = true)
+DocMeta.setdocmeta!(LingXiaoHermite, :DocTestSetup, :(using AMReX, LingXiaoHermite); recursive = true)
 
 try
     has_git = isdir(joinpath(@__DIR__, "..", ".git"))
     makedocs(;
-        modules = [HermiteDG],
+        modules = [LingXiaoHermite],
         authors = "Hongyang Zhou <hyzhou@umich.edu> and contributors",
-        repo = has_git ? Remotes.GitHub("henry2004y", "HermiteDG.jl") : "",
+        repo = has_git ? Remotes.GitHub("henry2004y", "LingXiaoHermite.jl") : "",
         remotes = has_git ? nothing : nothing,
-        sitename = "HermiteDG.jl",
+        sitename = "LingXiaoHermite.jl",
         format = DocumenterVitepress.MarkdownVitepress(
-            repo = "github.com/henry2004y/HermiteDG.jl",
+            repo = "github.com/henry2004y/LingXiaoHermite.jl",
             devbranch = "main",
             devurl = "dev",
             build_vitepress = get(ENV, "BUILD_VITEPRESS", "false") == "true",
@@ -31,7 +31,7 @@ try
             ],
             "Benchmarks & Cross-Comparison" => [
                 "Runnable Demos & Koshkarov Benchmarks" => "demos.md",
-                "Cross-Comparison with LingXiaoXDG.jl" => "cross_comparison.md",
+                "Cross-Comparison with LingXiaoBoltzX.jl" => "cross_comparison.md",
             ],
             "API Reference" => "api.md",
         ],
@@ -39,7 +39,7 @@ try
     )
 
     DocumenterVitepress.deploydocs(;
-        repo = "github.com/henry2004y/HermiteDG.jl",
+        repo = "github.com/henry2004y/LingXiaoHermite.jl",
         target = joinpath(@__DIR__, "build"),
         branch = "gh-pages",
         devbranch = "main",

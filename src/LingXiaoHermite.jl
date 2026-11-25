@@ -1,5 +1,5 @@
 """
-    HermiteDG
+    LingXiaoHermite
 
 Multi-dimensional (1D3V / 2D3V / 3D3V) asymmetrically-weighted (AW) Hermite
 velocity-space expansion coupled with a nodal Gauss-Lobatto-Legendre (GLL)
@@ -22,7 +22,7 @@ Architecture:
   innermost for cache locality), exchanging only `P^(ND-1)` boundary face traces
   across patches and MPI ranks via AMReX face-trace `MultiFab`s.
 """
-module HermiteDG
+module LingXiaoHermite
 
 using AMReX
 using FastGaussQuadrature
@@ -69,4 +69,4 @@ export HermiteSimulation, step!, run_simulation!, init_fields!,
 
 include("precompile.jl")
 
-end # module HermiteDG
+end # module LingXiaoHermite

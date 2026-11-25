@@ -1,10 +1,10 @@
 # Runnable Demos & Koshkarov Benchmarks
 
-`HermiteDG.jl` includes 9 runnable examples under `examples/` — covering all four **Koshkarov et al. (2020)** Sec. 8 Vlasov–Maxwell benchmarks and five plasma physics demos ported directly from [`LingXiaoXDG.jl`](https://github.com/henry2004y/LingXiaoXDG.jl).
+`LingXiaoHermite.jl` includes 9 runnable examples under `examples/` — covering all four **Koshkarov et al. (2020)** Sec. 8 Vlasov–Maxwell benchmarks and five plasma physics demos ported directly from [`LingXiaoBoltzX.jl`](https://github.com/henry2004y/LingXiaoBoltzX.jl).
 
 All ported examples support `HERMITEDG_EXAMPLE_STEPS=N` for fast smoke-mode runs.
 
-## Ported Demos (Shared with `LingXiaoXDG.jl`)
+## Ported Demos (Shared with `LingXiaoBoltzX.jl`)
 
 | Script | Physics | Dimension | Key Observable |
 |---|---|---|---|
@@ -27,13 +27,13 @@ All ported examples support `HERMITEDG_EXAMPLE_STEPS=N` for fast smoke-mode runs
 
 ```bash
 # Full run (set OMP_NUM_THREADS=1 when using multiple Julia threads)
-OMP_NUM_THREADS=1 julia --project=HermiteDG.jl -t auto HermiteDG.jl/examples/demo_landau_damping.jl
+OMP_NUM_THREADS=1 julia --project=LingXiaoHermite.jl -t auto LingXiaoHermite.jl/examples/demo_landau_damping.jl
 
 # Regenerate all 8 documentation figures with CairoMakie
-OMP_NUM_THREADS=1 julia --project=HermiteDG.jl/docs -t auto HermiteDG.jl/docs/generate_figures.jl
+OMP_NUM_THREADS=1 julia --project=LingXiaoHermite.jl/docs -t auto LingXiaoHermite.jl/docs/generate_figures.jl
 
 # Fast smoke run (10 steps)
-HERMITEDG_EXAMPLE_STEPS=10 julia --project=HermiteDG.jl HermiteDG.jl/examples/demo_two_stream.jl
+HERMITEDG_EXAMPLE_STEPS=10 julia --project=LingXiaoHermite.jl LingXiaoHermite.jl/examples/demo_two_stream.jl
 ```
 
 ## Demo Figures

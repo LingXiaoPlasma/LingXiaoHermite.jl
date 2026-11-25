@@ -1,7 +1,7 @@
-# Shared helpers for HermiteDG.jl runnable examples (mirroring LingXiaoXDG.jl)
+# Shared helpers for LingXiaoHermite.jl runnable examples (mirroring LingXiaoBoltzX.jl)
 
 using AMReX
-using HermiteDG
+using LingXiaoHermite
 
 """
     example_steps(default::Integer) -> Int

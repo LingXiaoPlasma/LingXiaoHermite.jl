@@ -1,12 +1,12 @@
-# Automated figure generation pipeline for HermiteDG.jl documentation
-# Executes all 5 ported LingXiaoXDG.jl demos + 3 Koshkarov (2020) benchmarks
+# Automated figure generation pipeline for LingXiaoHermite.jl documentation
+# Executes all 5 ported LingXiaoBoltzX.jl demos + 3 Koshkarov (2020) benchmarks
 # and renders publication-quality figures with CairoMakie.
 #
-# Run from HermiteDG.jl/:
+# Run from LingXiaoHermite.jl/:
 #   OMP_NUM_THREADS=1 julia --threads=auto --project=docs docs/generate_figures.jl
 
 using AMReX
-using HermiteDG
+using LingXiaoHermite
 using CairoMakie
 using Statistics: mean
 
@@ -94,7 +94,7 @@ end
 
 try
     println("="^75)
-    println("HermiteDG.jl Documentation Figure Generation Pipeline")
+    println("LingXiaoHermite.jl Documentation Figure Generation Pipeline")
     println("Target output directory: ", FIGS_DIR)
     println("="^75)
 
@@ -153,7 +153,7 @@ try
     plot_demo_orszag_tang_2d3v(res_ot, joinpath(FIGS_DIR, "fig_demo_orszag_tang_2d3v.png"))
     println("  ✓ fig_demo_orszag_tang_2d3v.png")
 
-    println("\nAll 9 HermiteDG.jl figures generated successfully!")
+    println("\nAll 9 LingXiaoHermite.jl figures generated successfully!")
 finally
     GC.gc()
     if _OWN_AMREX && AMReX.amrex_initialized()

@@ -15,7 +15,7 @@ All integrators advance the coupled semi-discrete Vlasov–Maxwell ODE system us
 
 ## MPI Parallelism
 
-`HermiteDG.jl` inherits distributed-memory parallelism directly from `AMReX.jl`:
+`LingXiaoHermite.jl` inherits distributed-memory parallelism directly from `AMReX.jl`:
 - Spatial cells are partitioned into patches of size `max_grid_size` and distributed across MPI ranks via `AMReX.DistributionMapping`.
 - Electromagnetic ghost cells are exchanged via `AMReX.fill_boundary!`.
 - Hermite distribution face traces are exchanged via chunked face-trace `MultiFab`s (`chunk_h` modes per `fill_boundary!` call), transferring only $P^{ND-1}$ face nodes per boundary cell.
@@ -27,4 +27,4 @@ All integrators advance the coupled semi-discrete Vlasov–Maxwell ODE system us
 - **AMReX plotfiles**: `write_hermite_plotfile(filename, sim; hdf5=false)` writes cell-averaged EM fields, current, charge density, and per-species moments (`n_s, ux_s, uy_s, uz_s`).
 - **JLD2 checkpoints**: `save_checkpoint(filename, sim)` and `load_checkpoint!(filename, sim)` save/restore exact nodal fields and Hermite coefficients (per-rank `.rank<r>.jld2` under MPI).
 - **VTK export**: `write_vtk_fields(filename, sim)` exports rectilinear `.vtr` files via `WriteVTK`.
-- **Callbacks**: `SummaryCallback`, `PlotfileCallback`, and `CheckpointCallback` mirror `LingXiaoXDG.jl`'s callback API.
+- **Callbacks**: `SummaryCallback`, `PlotfileCallback`, and `CheckpointCallback` mirror `LingXiaoBoltzX.jl`'s callback API.

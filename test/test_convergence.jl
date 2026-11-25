@@ -1,7 +1,7 @@
 using Test
 using Printf
 using AMReX
-using HermiteDG
+using LingXiaoHermite
 
 # Koshkarov et al. (2020) Sec. 8.1: Time-reversibility spatial convergence test
 # Integrates forward to T, reverses v -> -v and B -> -B, integrates to 2T,

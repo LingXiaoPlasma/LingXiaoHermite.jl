@@ -12,7 +12,7 @@
 include(joinpath(@__DIR__, "example_utils.jl"))
 
 using AMReX
-using HermiteDG
+using LingXiaoHermite
 using Printf
 
 function _time_reversal_error(Nx::Int, P::Int, flux::Symbol; T::Float64 = 0.2, dt::Float64 = 1.0e-3)

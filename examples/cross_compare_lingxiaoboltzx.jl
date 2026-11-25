@@ -1,5 +1,5 @@
 # ==============================================================================
-# Cross-Comparison Benchmark: HermiteDG.jl vs LingXiaoXDG.jl
+# Cross-Comparison Benchmark: LingXiaoHermite.jl vs LingXiaoBoltzX.jl
 # ==============================================================================
 # Runs identical physical initial conditions in both packages (in isolated
 # `--project` Julia subprocesses so there are no dependency or symbol conflicts)
@@ -11,7 +11,7 @@
 using Printf
 
 const HERMITE_ROOT = abspath(joinpath(@__DIR__, ".."))
-const LINGXIAO_ROOT = abspath(joinpath(@__DIR__, "..", "..", "LingXiaoXDG.jl"))
+const LINGXIAO_ROOT = abspath(joinpath(@__DIR__, "..", "..", "LingXiaoBoltzX.jl"))
 
 function _run_worker(project_dir::String, code::String)
     cmd = `$(Base.julia_cmd()) --project=$project_dir -e $code`
@@ -29,7 +29,7 @@ function _run_worker(project_dir::String, code::String)
 end
 
 const HERMITE_CODE = """
-using AMReX, HermiteDG, Printf
+using AMReX, LingXiaoHermite, Printf
 AMReX.amrex_init(false)
 try
     # 1. Velocity Rotation
@@ -75,7 +75,7 @@ end
 """
 
 const LINGXIAO_CODE = """
-using AMReX, LingXiaoXDG, Printf
+using AMReX, LingXiaoBoltzX, Printf
 AMReX.amrex_init(false)
 try
     # 1. Velocity Rotation
@@ -122,18 +122,18 @@ end
 """
 
 function main()
-    println("Running HermiteDG.jl benchmarks...")
+    println("Running LingXiaoHermite.jl benchmarks...")
     h = _run_worker(HERMITE_ROOT, HERMITE_CODE)
-    println("Running LingXiaoXDG.jl benchmarks...")
+    println("Running LingXiaoBoltzX.jl benchmarks...")
     l = _run_worker(LINGXIAO_ROOT, LINGXIAO_CODE)
 
     f(d, k) = parse(Float64, get(d, k, "NaN"))
 
     println()
     println("==========================================================================")
-    println(" Cross-Comparison: HermiteDG.jl (AW Hermite) vs LingXiaoXDG.jl (Grid DG)")
+    println(" Cross-Comparison: LingXiaoHermite.jl (AW Hermite) vs LingXiaoBoltzX.jl (Grid DG)")
     println("==========================================================================")
-    @printf("%-28s | %-18s | %-18s | %s\n", "Metric", "HermiteDG.jl", "LingXiaoXDG.jl", "Reference")
+    @printf("%-28s | %-18s | %-18s | %s\n", "Metric", "LingXiaoHermite.jl", "LingXiaoBoltzX.jl", "Reference")
     println("-----------------------------|--------------------|--------------------|-----------")
     @printf("%-28s | %18.3e | %18.3e | %s\n", "Gyration |u(2π) - u0|", f(h, "rot_u_err"), f(l, "rot_u_err"), "0")
     @printf("%-28s | %16.3f s | %16.3f s | %s\n", "Gyration wall time", f(h, "rot_time"), f(l, "rot_time"), "-")

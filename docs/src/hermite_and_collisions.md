@@ -20,7 +20,7 @@ with biorthogonal basis functions $\psi_\zeta(\xi) = (\pi 2^\zeta \zeta!)^{-1/2}
 
 ## Artificial Collision Models
 
-Collisionless phase-mixing cascades energy toward high Hermite modes (velocity-space filamentation), causing numerical recurrence if undamped. `HermiteDG.jl` provides three collision models:
+Collisionless phase-mixing cascades energy toward high Hermite modes (velocity-space filamentation), causing numerical recurrence if undamped. `LingXiaoHermite.jl` provides three collision models:
 
 | Model | Formula | Conservation |
 |---|---|---|
