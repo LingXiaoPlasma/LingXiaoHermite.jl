@@ -2,6 +2,7 @@ using Test
 using Printf
 using AMReX
 using LingXiaoHermite
+using LingXiaoTest: run_hygiene_checks
 
 if !AMReX.amrex_initialized()
     AMReX.amrex_init(false)
@@ -9,6 +10,9 @@ end
 
 try
     @testset "LingXiaoHermite.jl Full Test Suite" begin
+        @testset "Package Hygiene" begin
+            run_hygiene_checks(LingXiaoHermite; check_explicit_imports = false)
+        end
         include("test_basis_and_hermite.jl")
         include("test_conservation.jl")
         include("test_convergence.jl")

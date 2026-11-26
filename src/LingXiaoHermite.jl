@@ -4,41 +4,33 @@
 Multi-dimensional (1D3V / 2D3V / 3D3V) asymmetrically-weighted (AW) Hermite
 velocity-space expansion coupled with a nodal Gauss-Lobatto-Legendre (GLL)
 Discontinuous Galerkin (DG) spatial discretization for the Vlasov-Maxwell
-equations, built on top of `AMReX.jl`.
+equations, built on top of `AMReX.jl`, `LingXiaoBasis`, `LingXiaoAMReX`, and `LingXiaoIO`.
 
 Follows Koshkarov et al. (2020) (*"The multi-dimensional Hermite-discontinuous
 Galerkin method for the Vlasov-Maxwell equations"*) with Koshkarov cubic
 artificial collisions and optional Viriato-style hypercollisions
 (Loureiro et al. 2015).
-
-Architecture:
-- Spatial domain decomposition, multi-patch MPI parallelism (`AmrCore`), and
-  native/HDF5 plotfile I/O are managed by `AMReX.jl`.
-- Electromagnetic fields and macroscopic moments (`Ex, Ey, Ez, Bx, By, Bz,
-  Jx, Jy, Jz, rho`) live in AMReX `MultiFab`s (`ncomp = P^ND`, `nghost = 1`)
-  with zero-copy `OffsetArray` views and automatic `AMReX.fill_boundary!`.
-- Per-species AW Hermite coefficients `C_{n,m,p}^s` live in per-patch contiguous
-  Julia `SpeciesPatch` buffers `(Mx, My, Mz, P^ND, nx, ny, nz)` (velocity indices
-  innermost for cache locality), exchanging only `P^(ND-1)` boundary face traces
-  across patches and MPI ranks via AMReX face-trace `MultiFab`s.
 """
 module LingXiaoHermite
 
-using AMReX
-using FastGaussQuadrature
-using JLD2
-using LinearAlgebra
+using AMReX: AMReX
+using FastGaussQuadrature: gausshermite
+using JLD2: jldsave, load
+using LinearAlgebra: Diagonal, SymTridiagonal, eigen
+using LingXiaoAMReX: AbstractAMReXGrid, build_amrcore, n_levels, ndim_spatial, total_spatial_cells
+using LingXiaoBase: AbstractCallback, AbstractPlasmaSimulation, AbstractPlasmaSpecies,
+    AbstractTimedObject, LingXiaoBase, step!
+using LingXiaoBasis: GLLBasis, cell_node_coord, gll_basis, node_index_1d,
+    node_index_2d, node_index_3d, spatial_node_weights
+using LingXiaoIO: LingXiaoIO
 using MuladdMacro: @muladd
-using OffsetArrays
 using Polyester: @batch
-using PolynomialBases
-using PrecompileTools: @setup_workload, @compile_workload
-using Printf
-using StaticArrays
-using TimerOutputs: TimerOutput, @timeit, reset_timer!, print_timer
-using WriteVTK
+using PrecompileTools: @compile_workload, @setup_workload
+using Printf: @printf, @sprintf
+using StaticArrays: SMatrix, SVector
+using TimerOutputs: TimerOutput, @timeit, print_timer, reset_timer!
+using WriteVTK: vtk_grid
 
-include("basis.jl")
 include("hermite.jl")
 include("grid.jl")
 include("fields.jl")

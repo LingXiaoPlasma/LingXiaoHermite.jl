@@ -9,7 +9,7 @@ Top-level simulation container for `LingXiaoHermite`, bundling the AMReX-backed
 `HermiteGrid`, `GLLBasis`, `MaxwellFields`, per-species `SpeciesState`s,
 time-stepping parameters, and `TimerOutput`.
 """
-mutable struct HermiteSimulation{ND, FT <: AbstractFloat, P}
+mutable struct HermiteSimulation{ND, FT <: AbstractFloat, P} <: AbstractPlasmaSimulation
     grid::HermiteGrid{ND}
     basis::GLLBasis{P, FT}
     basis_f64::GLLBasis{P, Float64}
@@ -92,7 +92,7 @@ end
 
 Advance `sim` by a single time step using `sim.stepper`.
 """
-function step!(sim::HermiteSimulation; dt::Union{Nothing, Real} = nothing)::Float64
+function LingXiaoBase.step!(sim::HermiteSimulation; dt::Union{Nothing, Real} = nothing)::Float64
     dt_use = dt === nothing ? (sim.dt > 0.0 ? sim.dt : compute_cfl_dt(sim)) : Float64(dt)
     if sim.stepper === :ssprk3
         dt_next = ssprk3_step!(sim, dt_use)

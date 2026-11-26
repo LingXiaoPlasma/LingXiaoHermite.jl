@@ -143,7 +143,7 @@ Fields:
 - `lambda_max::SVector{3, FT}`: maximum characteristic streaming speeds along `(x, y, z)`
 - `collisions::AbstractCollisionModel` & `coll_rate::Array{FT, 3}`
 """
-struct HermiteSpecies{FT <: AbstractFloat}
+struct HermiteSpecies{FT <: AbstractFloat} <: AbstractPlasmaSpecies
     name::Symbol
     q::FT
     m::FT

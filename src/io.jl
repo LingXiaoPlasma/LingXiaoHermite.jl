@@ -283,7 +283,7 @@ function write_hermite_plotfile(filename::AbstractString, sim; hdf5::Bool = fals
     if hdf5
         AMReX.write_plotfile_hdf5(filename, plt, geom; varnames = varnames, time = sim.t, step = sim.step)
     else
-        AMReX.write_plotfile(filename, plt, geom; varnames = varnames, time = sim.t, step = sim.step)
+        LingXiaoIO.write_amrex_plotfile(filename, plt, geom; varnames = varnames, time = sim.t, step = sim.step)
     end
     return filename
 end
@@ -398,10 +398,8 @@ function write_vtk_fields(filename::AbstractString, sim)
 end
 
 # ------------------------------------------------------------------------------
-# Callbacks (matching LingXiaoBoltzX.jl interface)
+# Callbacks (matching LingXiaoBoltzX.jl interface, subtyping LingXiaoBase.AbstractCallback)
 # ------------------------------------------------------------------------------
-"Abstract supertype for `run_simulation!` step callbacks."
-abstract type AbstractCallback end
 
 "Print periodic diagnostic summaries (`t, dt, E_tot, E_EM, E_kin, divB`) every `interval` steps."
 struct SummaryCallback <: AbstractCallback
