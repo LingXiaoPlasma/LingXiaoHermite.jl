@@ -35,7 +35,12 @@ function _precompile_dim(::Val{ND}, ::Val{P}) where {ND, P}
     rgx = -1:1
     rgy = ND >= 2 ? (-1:1) : (0:0)
     rgz = ND == 3 ? (-1:1) : (0:0)
-    mk_arr(v = 0.0) = OffsetArray(fill(v, nx_g, ny_g, nz_g, nn), rgx, rgy, rgz, 1:nn)
+    bufs = Vector{Vector{Float64}}()
+    function mk_arr(v = 0.0)
+        b = fill(FT(v), nx_g * ny_g * nz_g * nn)
+        push!(bufs, b)
+        return AMReX.Array4View{FT}(pointer(b), (first(rgx), first(rgy), first(rgz)), (nx_g, ny_g, nz_g, nn))
+    end
     ex = mk_arr(0.01); ey = mk_arr(-0.01); ez = mk_arr(0.0)
     bx = mk_arr(1.0);  by = mk_arr(0.1);   bz = mk_arr(-0.1)
     jx = mk_arr(0.0);  jy = mk_arr(0.0);   jz = mk_arr(0.0)
@@ -43,16 +48,18 @@ function _precompile_dim(::Val{ND}, ::Val{P}) where {ND, P}
     rbx = mk_arr(0.0); rby = mk_arr(0.0);  rbz = mk_arr(0.0)
     inv_dx = (1.0, 1.0, 1.0)
 
-    _maxwell_dg_fab!(
-        rex, rey, rez, rbx, rby, rbz,
-        ex, ey, ez, bx, by, bz, jx, jy, jz,
-        0:0, 0:0, 0:0, basis.D, basis.w_inv[1], basis.w_inv[P],
-        inv_dx, 1.0, 0.0, Val(ND), Val(P),
-    )
-    _vlasov_patch_rhs!(
-        patch.rhs, patch.C, ex, ey, ez, bx, by, bz,
-        patch, sp, basis, inv_dx, 1.0, Val(ND), Val(P),
-    )
+    GC.@preserve bufs begin
+        _maxwell_dg_fab!(
+            rex, rey, rez, rbx, rby, rbz,
+            ex, ey, ez, bx, by, bz, jx, jy, jz,
+            0:0, 0:0, 0:0, basis.D, basis.w_inv[1], basis.w_inv[P],
+            inv_dx, 1.0, 0.0, Val(ND), Val(P),
+        )
+        _vlasov_patch_rhs!(
+            patch.rhs, patch.C, ex, ey, ez, bx, by, bz,
+            patch, sp, basis, inv_dx, 1.0, Val(ND), Val(P),
+        )
+    end
     return nothing
 end
 

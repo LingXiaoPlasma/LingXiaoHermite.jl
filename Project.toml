@@ -18,26 +18,24 @@ StaticArrays = "90137ffa-7385-5640-81b9-e52037218182"
 TimerOutputs = "a759f4b9-e2f1-59dc-863e-4aeb61b1ea8f"
 WriteVTK = "64499a7a-5c06-52f2-abe2-ccb03c286192"
 
-[sources]
-AMReX = {path = "../AMReX.jl"}
-
 [compat]
 AMReX = "0.1"
 FastGaussQuadrature = "1"
 JLD2 = "0.6"
+LinearAlgebra = "1"
 MuladdMacro = "0.2"
 OffsetArrays = "1.18"
 Polyester = "0.7"
 PolynomialBases = "0.4"
 PrecompileTools = "1"
+Printf = "1"
 StaticArrays = "1.9"
 TimerOutputs = "1"
 WriteVTK = "1"
-julia = "1.10"
+julia = "1.11"
 
 [extras]
-Printf = "de0858da-6303-5e67-8744-51eddeeeb8d7"
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 
 [targets]
-test = ["Test", "Printf"]
+test = ["Test"]
