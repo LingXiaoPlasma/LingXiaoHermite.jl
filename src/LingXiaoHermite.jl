@@ -17,7 +17,8 @@ using AMReX: AMReX
 using FastGaussQuadrature: gausshermite
 using JLD2: jldsave, load
 using LinearAlgebra: Diagonal, SymTridiagonal, eigen
-using LingXiaoAMReX: AbstractAMReXGrid, build_amrcore, n_levels, ndim_spatial, total_spatial_cells
+using LingXiaoAMReX: AbstractAMReXGrid, build_amrcore, cache_level_geometries, n_levels,
+    ndim_spatial, total_spatial_cells
 using LingXiaoBase: AbstractCallback, AbstractPlasmaSimulation, AbstractPlasmaSpecies,
     AbstractTimedObject, LingXiaoBase, step!
 using LingXiaoBasis: GLLBasis, cell_node_coord, gll_basis, node_index_1d,

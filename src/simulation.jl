@@ -9,10 +9,10 @@ Top-level simulation container for `LingXiaoHermite`, bundling the AMReX-backed
 `HermiteGrid`, `GLLBasis`, `MaxwellFields`, per-species `SpeciesState`s,
 time-stepping parameters, and `TimerOutput`.
 """
-mutable struct HermiteSimulation{ND, FT <: AbstractFloat, P} <: AbstractPlasmaSimulation
+mutable struct HermiteSimulation{ND, FT <: AbstractFloat, P, M, M64} <: AbstractPlasmaSimulation
     grid::HermiteGrid{ND}
-    basis::GLLBasis{P, FT}
-    basis_f64::GLLBasis{P, Float64}
+    basis::GLLBasis{P, FT, M}
+    basis_f64::GLLBasis{P, Float64, M64}
     fields::MaxwellFields{ND}
     species_states::Vector{SpeciesState{ND, FT}}
     t::Float64
@@ -77,7 +77,7 @@ function HermiteSimulation(;
     fields = MaxwellFields(grid)
     states = [SpeciesState(grid, sp; chunk_h = chunk_h) for sp in species]
 
-    sim = HermiteSimulation{dim, FT, P}(
+    sim = HermiteSimulation{dim, FT, P, typeof(basis.D), typeof(basis_f64.D)}(
         grid, basis, basis_f64, fields, states,
         0.0, 0, 0.0, Float64(cfl), Float64(wpe_wce),
         stepper, maxwell_flux, bc_type, adaptive_dt,

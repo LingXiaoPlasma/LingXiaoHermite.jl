@@ -10,6 +10,7 @@ Hermite-DG Vlasov-Maxwell solver backed by `AMReX.JlAmrCoreAllocated`.
 """
 mutable struct HermiteGrid{ND} <: AbstractAMReXGrid{ND}
     amr::AMReX.JlAmrCoreAllocated
+    geoms::Vector{AMReX.JlGeometryAllocated}
     P::Int
     n_cells::NTuple{3, Int}
     prob_lo::NTuple{3, Float64}
@@ -43,5 +44,6 @@ function HermiteGrid{ND}(
         max_level = max_level, is_periodic = per3,
         max_grid_size = mgs, blocking_factor = 4, init = true,
     )
-    return HermiteGrid{ND}(amr, P, n_cells, plo, phi, per3, max_level, mgs)
+    geoms = cache_level_geometries(amr)
+    return HermiteGrid{ND}(amr, geoms, P, n_cells, plo, phi, per3, max_level, mgs)
 end

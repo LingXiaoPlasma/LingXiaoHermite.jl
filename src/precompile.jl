@@ -73,5 +73,20 @@ end
         _precompile_dim(Val(1), Val(3))
         _precompile_dim(Val(2), Val(3))
         _precompile_dim(Val(3), Val(2))
+
+        for (ND, P) in ((1, 3), (2, 3))
+            M = SMatrix{P, P, Float64, P * P}
+            SimT = HermiteSimulation{ND, Float64, P, M, M}
+            precompile(HermiteSimulation, ())
+            precompile(step!, (SimT,))
+            precompile(bs32_step!, (SimT, Float64))
+            precompile(ssprk3_step!, (SimT, Float64))
+            precompile(compute_rhs!, (SimT,))
+            precompile(maxwell_rhs!, (MaxwellFields{ND}, HermiteGrid{ND}, GLLBasis{P, Float64, M}))
+            precompile(vlasov_rhs!, (SpeciesState{ND, Float64}, MaxwellFields{ND}, HermiteGrid{ND}, GLLBasis{P, Float64, M}))
+            precompile(compute_moments!, (MaxwellFields{ND}, Vector{SpeciesState{ND, Float64}}, HermiteGrid{ND}))
+            precompile(compute_diagnostics, (SimT,))
+        end
+        precompile(init_whistler_1d3v!, ())
     end
 end

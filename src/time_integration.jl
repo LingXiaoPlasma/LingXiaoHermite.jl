@@ -191,6 +191,63 @@ Advance `sim` using the 3rd-order Bogacki-Shampine RK3(2) integrator
 (Koshkarov et al. 2020, Sec. 6). When `adaptive = true`, uses the embedded
 2nd-order estimate to reject/accept and return the recommended next time step.
 """
+@noinline function _bs32_adaptive_error_norm(
+        sim,
+        dt_try::Float64,
+        rtol::Float64,
+        atol::Float64,
+        k1_em, k2_em, k3_em,
+        k1_sp, k2_sp, k3_sp,
+    )::Float64
+    compute_rhs!(sim)
+    rhs_em = _em_rhs_tuple(sim.fields)
+    em = _em_tuple(sim.fields)
+    em0 = _em0_tuple(sim.fields)
+    nn = sim.fields.n_nodes
+
+    loc_err2_ref = Ref(0.0)
+    loc_n_ref = Ref(0.0)
+    e1, e2, e3, e4 = -5.0 / 72.0, 1.0 / 12.0, 1.0 / 9.0, -1.0 / 8.0
+    for c in 1:6
+        AMReX.each_fab(em[c]) do mfi, vbx, u_arr
+            u0_arr = AMReX.array4(em0[c], mfi)
+            a1 = AMReX.array4(k1_em[c], mfi)
+            a2 = AMReX.array4(k2_em[c], mfi)
+            a3 = AMReX.array4(k3_em[c], mfi)
+            a4 = AMReX.array4(rhs_em[c], mfi)
+            rx, ry, rz = AMReX.bounds(vbx)
+            s_err2 = 0.0
+            s_n = 0.0
+            @inbounds for s in 1:nn, k in rz, j in ry, i in rx
+                err = dt_try * (e1 * a1[i, j, k, s] + e2 * a2[i, j, k, s] + e3 * a3[i, j, k, s] + e4 * a4[i, j, k, s])
+                sc = atol + rtol * max(abs(u0_arr[i, j, k, s]), abs(u_arr[i, j, k, s]))
+                r = err / sc
+                s_err2 += r * r
+                s_n += 1.0
+            end
+            loc_err2_ref[] += s_err2
+            loc_n_ref[] += s_n
+        end
+    end
+    loc_err2 = loc_err2_ref[]
+    loc_n = loc_n_ref[]
+    for (s, st) in enumerate(sim.species_states), (p, patch) in enumerate(st.patches)
+        C, C0, R = patch.C, patch.C0, patch.rhs
+        s1, s2, s3 = k1_sp[s][p], k2_sp[s][p], k3_sp[s][p]
+        @inbounds for idx in eachindex(C)
+            err = dt_try * (e1 * Float64(s1[idx]) + e2 * Float64(s2[idx]) + e3 * Float64(s3[idx]) + e4 * Float64(R[idx]))
+            sc = atol + rtol * max(abs(Float64(C0[idx])), abs(Float64(C[idx])))
+            r = err / sc
+            loc_err2 += r * r
+            loc_n += 1.0
+        end
+    end
+
+    tot_err2 = Float64(AMReX.parallel_reduce_sum_real(loc_err2))
+    tot_n = max(1.0, Float64(AMReX.parallel_reduce_sum_real(loc_n)))
+    return sqrt(tot_err2 / tot_n)
+end
+
 function bs32_step!(
         sim,
         dt::Float64;
@@ -198,7 +255,6 @@ function bs32_step!(
         rtol::Float64 = 1.0e-5,
         atol::Float64 = 1.0e-8,
     )::Float64
-    nn = sim.fields.n_nodes
     k_em, k_sp = _ensure_rk_stages!(sim, 3)
     k1_em, k2_em, k3_em = k_em[1], k_em[2], k_em[3]
     k1_sp, k2_sp, k3_sp = k_sp[1], k_sp[2], k_sp[3]
@@ -233,46 +289,10 @@ function bs32_step!(
 
         # Stage 4 (FSAL) for embedded 2nd-order error estimate:
         # err = U3 - U2 = dt * (-5/72 k1 + 1/12 k2 + 1/9 k3 - 1/8 k4)
-        compute_rhs!(sim)
-        rhs_em = _em_rhs_tuple(sim.fields)
-        em = _em_tuple(sim.fields)
-        em0 = _em0_tuple(sim.fields)
-
-        loc_err2 = 0.0
-        loc_n = 0.0
-        e1, e2, e3, e4 = -5.0 / 72.0, 1.0 / 12.0, 1.0 / 9.0, -1.0 / 8.0
-        for c in 1:6
-            AMReX.each_fab(em[c]) do mfi, vbx, u_arr
-                u0_arr = AMReX.array4(em0[c], mfi)
-                a1 = AMReX.array4(k1_em[c], mfi)
-                a2 = AMReX.array4(k2_em[c], mfi)
-                a3 = AMReX.array4(k3_em[c], mfi)
-                a4 = AMReX.array4(rhs_em[c], mfi)
-                rx, ry, rz = AMReX.bounds(vbx)
-                @inbounds for s in 1:nn, k in rz, j in ry, i in rx
-                    err = dt_try * (e1 * a1[i, j, k, s] + e2 * a2[i, j, k, s] + e3 * a3[i, j, k, s] + e4 * a4[i, j, k, s])
-                    sc = atol + rtol * max(abs(u0_arr[i, j, k, s]), abs(u_arr[i, j, k, s]))
-                    r = err / sc
-                    loc_err2 += r * r
-                    loc_n += 1.0
-                end
-            end
-        end
-        for (s, st) in enumerate(sim.species_states), (p, patch) in enumerate(st.patches)
-            C, C0, R = patch.C, patch.C0, patch.rhs
-            s1, s2, s3 = k1_sp[s][p], k2_sp[s][p], k3_sp[s][p]
-            @inbounds for idx in eachindex(C)
-                err = dt_try * (e1 * Float64(s1[idx]) + e2 * Float64(s2[idx]) + e3 * Float64(s3[idx]) + e4 * Float64(R[idx]))
-                sc = atol + rtol * max(abs(Float64(C0[idx])), abs(Float64(C[idx])))
-                r = err / sc
-                loc_err2 += r * r
-                loc_n += 1.0
-            end
-        end
-
-        tot_err2 = Float64(AMReX.parallel_reduce_sum_real(loc_err2))
-        tot_n = max(1.0, Float64(AMReX.parallel_reduce_sum_real(loc_n)))
-        err_norm = sqrt(tot_err2 / tot_n)
+        err_norm = _bs32_adaptive_error_norm(
+            sim, dt_try, rtol, atol,
+            k1_em, k2_em, k3_em, k1_sp, k2_sp, k3_sp,
+        )
 
         if err_norm <= 1.0 || dt_try <= 1.0e-12
             sim.t += dt_try
