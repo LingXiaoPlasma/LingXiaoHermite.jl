@@ -126,8 +126,10 @@ function run_demo_orszag_tang_2d3v(;
             push!(dE_ki, (d.kinetic_energies[2] - E_ki0) / E_pert)
             push!(dE_tot, (d.total_energy - E_tot0) / E_pert)
             if verbose && (s % (10 * sample_every) == 0 || s == n_steps)
-                @printf("step=%6d  t=%7.1f  ΔE_EB/E_p=%8.3f  ΔE_ke/E_p=%8.3f  ΔE_ki/E_p=%8.3f  ΔE/E_p=%9.2e\n",
-                        s, sim.t, dE_em[end], dE_ke[end], dE_ki[end], dE_tot[end])
+                @printf(
+                    "step=%6d  t=%7.1f  ΔE_EB/E_p=%8.3f  ΔE_ke/E_p=%8.3f  ΔE_ki/E_p=%8.3f  ΔE/E_p=%9.2e\n",
+                    s, sim.t, dE_em[end], dE_ke[end], dE_ki[end], dE_tot[end]
+                )
             end
         end
     end

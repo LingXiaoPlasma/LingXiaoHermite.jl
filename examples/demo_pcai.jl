@@ -40,7 +40,7 @@ function setup_pcai_demo(;
     coll = nu > 0 ? KoshkarovCubicCollisions(nu) : NoCollisions()
 
     sp_e = HermiteSpecies(:e; q = -1.0, m = 1.0, Nv = (Int(Nv[1]), Int(Nv[2]), Int(Nv[3])), alpha = αe, collisions = coll, FT = FT)
-    sp_i = HermiteSpecies(:i; q =  1.0, m = Float64(mi_me), Nv = (Int(Nv[1]), Int(Nv[2]), Int(Nv[3])), alpha = αi, collisions = coll, FT = FT)
+    sp_i = HermiteSpecies(:i; q = 1.0, m = Float64(mi_me), Nv = (Int(Nv[1]), Int(Nv[2]), Int(Nv[3])), alpha = αi, collisions = coll, FT = FT)
 
     sim = HermiteSimulation(;
         dim = 1, N_cells = (Int(Nx),), x_bounds = ((0.0, L),),
@@ -54,24 +54,24 @@ function setup_pcai_demo(;
         # Linearly polarized standing perturbation = equal +x and -x circular modes
         By_fn = (x, y, z) -> sqrt(2.0) * a * cos(k * x)
         Bz_fn = 0.0
-        Vy_i  = 0.0
-        Vz_i  = (x, y, z) -> -sqrt(2.0) * h * va * a * sin(k * x)
+        Vy_i = 0.0
+        Vz_i = (x, y, z) -> -sqrt(2.0) * h * va * a * sin(k * x)
         Ey_fn = (x, y, z) -> -sqrt(2.0) * h * va * a * sin(k * x) # -(-Vz * Bx) = Vz * Bx
         Ez_fn = 0.0
         # Match initial current Jz = ∂x By / (ωpe/ωce) so ∂t Ez(0) = 0
-        Vy_e  = 0.0
-        Vz_e  = (x, y, z) -> -sqrt(2.0) * h * va * a * sin(k * x) + (sqrt(2.0) * k * a / Float64(wpe_wce)) * sin(k * x)
+        Vy_e = 0.0
+        Vz_e = (x, y, z) -> -sqrt(2.0) * h * va * a * sin(k * x) + (sqrt(2.0) * k * a / Float64(wpe_wce)) * sin(k * x)
     else
         # Single circularly polarized traveling perturbation
         By_fn = (x, y, z) -> a * cos(k * x)
         Bz_fn = (x, y, z) -> h * a * sin(k * x)
-        Vy_i  = (x, y, z) -> -va * a * cos(k * x)
-        Vz_i  = (x, y, z) -> -h * va * a * sin(k * x)
+        Vy_i = (x, y, z) -> -va * a * cos(k * x)
+        Vz_i = (x, y, z) -> -h * va * a * sin(k * x)
         Ey_fn = (x, y, z) -> -h * va * a * sin(k * x)
-        Ez_fn = (x, y, z) ->  va * a * cos(k * x)
+        Ez_fn = (x, y, z) -> va * a * cos(k * x)
         # Match J = (∇ × B) / (ωpe/ωce): Jy = -∂x Bz / Ω, Jz = ∂x By / Ω
-        Vy_e  = (x, y, z) -> -va * a * cos(k * x) + (h * k * a / Float64(wpe_wce)) * cos(k * x)
-        Vz_e  = (x, y, z) -> -h * va * a * sin(k * x) + (k * a / Float64(wpe_wce)) * sin(k * x)
+        Vy_e = (x, y, z) -> -va * a * cos(k * x) + (h * k * a / Float64(wpe_wce)) * cos(k * x)
+        Vz_e = (x, y, z) -> -h * va * a * sin(k * x) + (k * a / Float64(wpe_wce)) * sin(k * x)
     end
 
     init_fields!(sim; Bx = 1.0, By = By_fn, Bz = Bz_fn, Ey = Ey_fn, Ez = Ez_fn)

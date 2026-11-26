@@ -39,8 +39,8 @@ end
 # Half-domain Fourier mode B̂(kx=0, ky=1) on [0, Lx/2] × [0, Ly] (Koshkarov Sec. 8.3)
 function _tearing_mode_01(sim::HermiteSimulation{2})
     _, ys, Bx = _extract_2d_avg(sim.fields.Bx, sim.basis_f64, sim.grid)
-    _, _,  By = _extract_2d_avg(sim.fields.By, sim.basis_f64, sim.grid)
-    _, _,  Bz = _extract_2d_avg(sim.fields.Bz, sim.basis_f64, sim.grid)
+    _, _, By = _extract_2d_avg(sim.fields.By, sim.basis_f64, sim.grid)
+    _, _, Bz = _extract_2d_avg(sim.fields.Bz, sim.basis_f64, sim.grid)
     nx, ny = size(Bx)
     nhalf = nx ÷ 2
     Ly = sim.grid.prob_hi[2] - sim.grid.prob_lo[2]
@@ -119,8 +119,10 @@ function run_demo_tearing_2d3v(;
             push!(E_kin, sum(d.kinetic_energies))
             push!(E_tot, d.total_energy)
             if verbose && (s % (10 * sample_every) == 0 || s == n_steps)
-                @printf("step=%6d  t=%7.2f  B̂(0,1)=%9.3e  ΔE/E0=%9.2e\n",
-                        s, sim.t, B01_hist[end], (d.total_energy - d0.total_energy) / d0.total_energy)
+                @printf(
+                    "step=%6d  t=%7.2f  B̂(0,1)=%9.3e  ΔE/E0=%9.2e\n",
+                    s, sim.t, B01_hist[end], (d.total_energy - d0.total_energy) / d0.total_energy
+                )
             end
         end
     end

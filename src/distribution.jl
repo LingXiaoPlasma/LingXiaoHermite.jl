@@ -138,8 +138,8 @@ function SpeciesState(
         gidx = Int(AMReX.grid_index(mfi))
         rx, ry, rz = AMReX.bounds(vbx)
         nx, ny, nz = length(rx), length(ry), length(rz)
-        C   = zeros(FT, Mx, My, Mz, nn, nx, ny, nz)
-        C0  = zeros(FT, Mx, My, Mz, nn, nx, ny, nz)
+        C = zeros(FT, Mx, My, Mz, nn, nx, ny, nz)
+        C0 = zeros(FT, Mx, My, Mz, nn, nx, ny, nz)
         rhs = zeros(FT, Mx, My, Mz, nn, nx, ny, nz)
 
         x_lo = zeros(FT, Mx, My, Mz, nf, ny, nz)
@@ -149,10 +149,12 @@ function SpeciesState(
         z_lo = ND == 3 ? zeros(FT, Mx, My, Mz, nf, nx, ny) : zeros(FT, 0, 0, 0, 0, 0, 0)
         z_hi = ND == 3 ? zeros(FT, Mx, My, Mz, nf, nx, ny) : zeros(FT, 0, 0, 0, 0, 0, 0)
 
-        push!(patches, SpeciesPatch{ND, FT}(
-            gidx, rx, ry, rz, P, nn, nf, C, C0, rhs,
-            x_lo, x_hi, y_lo, y_hi, z_lo, z_hi,
-        ))
+        push!(
+            patches, SpeciesPatch{ND, FT}(
+                gidx, rx, ry, rz, P, nn, nf, C, C0, rhs,
+                x_lo, x_hi, y_lo, y_hi, z_lo, z_hi,
+            )
+        )
         pmap[gidx] = length(patches)
     end
 

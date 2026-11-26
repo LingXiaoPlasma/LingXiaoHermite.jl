@@ -29,7 +29,7 @@ function setup_alfven_wave(;
     coll = KoshkarovCubicCollisions(0.5)
 
     sp_e = HermiteSpecies(:e; q = -1.0, m = 1.0, Nv = (Int(Nv[1]), Int(Nv[2]), Int(Nv[3])), alpha = αe, collisions = coll, FT = FT)
-    sp_i = HermiteSpecies(:i; q =  1.0, m = Float64(mi_me), Nv = (Int(Nv[1]), Int(Nv[2]), Int(Nv[3])), alpha = αi, collisions = coll, FT = FT)
+    sp_i = HermiteSpecies(:i; q = 1.0, m = Float64(mi_me), Nv = (Int(Nv[1]), Int(Nv[2]), Int(Nv[3])), alpha = αi, collisions = coll, FT = FT)
 
     sim = HermiteSimulation(;
         dim = 1, N_cells = (Int(Nx),), x_bounds = ((0.0, Lx),),
@@ -46,7 +46,7 @@ function setup_alfven_wave(;
         By = (x, y, z) -> dB * cos(k * x),
         Bz = (x, y, z) -> dB * sin(k * x),
         Ey = (x, y, z) -> -va * dB * sin(k * x),
-        Ez = (x, y, z) ->  va * dB * cos(k * x),
+        Ez = (x, y, z) -> va * dB * cos(k * x),
     )
     uy_fn = (x, y, z) -> -va * (dB / Float64(B0)) * cos(k * x)
     uz_fn = (x, y, z) -> -va * (dB / Float64(B0)) * sin(k * x)

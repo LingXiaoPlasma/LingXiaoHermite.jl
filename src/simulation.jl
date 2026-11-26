@@ -35,8 +35,8 @@ function HermiteSimulation(;
         N_cells::Union{Int, Tuple} = (dim == 1 ? (32,) : dim == 2 ? (16, 16) : (8, 8, 8)),
         x_bounds::Union{Tuple{Real, Real}, Tuple} = (
             dim == 1 ? ((0.0, 2π),) :
-            dim == 2 ? ((0.0, 2π), (0.0, 2π)) :
-                       ((0.0, 2π), (0.0, 2π), (0.0, 2π))
+                dim == 2 ? ((0.0, 2π), (0.0, 2π)) :
+                ((0.0, 2π), (0.0, 2π), (0.0, 2π))
         ),
         species::Vector{HermiteSpecies{FT}},
         P::Int = 3,
@@ -317,7 +317,7 @@ function init_whistler_1d3v!(;
     coll = nu > 0 ? KoshkarovCubicCollisions(nu) : NoCollisions()
 
     sp_e = HermiteSpecies(:e; q = -1.0, m = 1.0, Nv = Nv, alpha = αe, collisions = coll, FT = FT)
-    sp_i = HermiteSpecies(:i; q =  1.0, m = mi_me, Nv = Nv, alpha = αi, collisions = coll, FT = FT)
+    sp_i = HermiteSpecies(:i; q = 1.0, m = mi_me, Nv = Nv, alpha = αi, collisions = coll, FT = FT)
 
     sim = HermiteSimulation(;
         dim = 1, N_cells = (Nx,), x_bounds = ((0.0, 2π),),
@@ -384,7 +384,7 @@ function init_tearing_2d3v!(;
     # (for paper defaults wpe_wce=2, λ=16/√3: 1/(3*2*16/√3) = √3/96 = 1/(32√3), exact match!).
     Vze1 = -1.0 / (3.0 * wpe_wce_f * λ_f)
     Vze2 = -Vze1
-    Vzi1 =  2.0 / (3.0 * wpe_wce_f * λ_f)
+    Vzi1 = 2.0 / (3.0 * wpe_wce_f * λ_f)
     Vzi2 = -Vzi1
     ωci = 1.0 / (mi_me_f * wpe_wce_f)
     vTi = ωci * λ_f
@@ -395,8 +395,8 @@ function init_tearing_2d3v!(;
 
     sp_e1 = HermiteSpecies(:e1; q = -1.0, m = 1.0, Nv = Nv, u = (0.0, 0.0, Vze1), alpha = αe, collisions = coll, FT = FT)
     sp_e2 = HermiteSpecies(:e2; q = -1.0, m = 1.0, Nv = Nv, u = (0.0, 0.0, Vze2), alpha = αe, collisions = coll, FT = FT)
-    sp_i1 = HermiteSpecies(:i1; q =  1.0, m = mi_me_f, Nv = Nv, u = (0.0, 0.0, Vzi1), alpha = αi, collisions = coll, FT = FT)
-    sp_i2 = HermiteSpecies(:i2; q =  1.0, m = mi_me_f, Nv = Nv, u = (0.0, 0.0, Vzi2), alpha = αi, collisions = coll, FT = FT)
+    sp_i1 = HermiteSpecies(:i1; q = 1.0, m = mi_me_f, Nv = Nv, u = (0.0, 0.0, Vzi1), alpha = αi, collisions = coll, FT = FT)
+    sp_i2 = HermiteSpecies(:i2; q = 1.0, m = mi_me_f, Nv = Nv, u = (0.0, 0.0, Vzi2), alpha = αi, collisions = coll, FT = FT)
 
     sim = HermiteSimulation(;
         dim = 2, N_cells = (Nx, Ny), x_bounds = ((0.0, Lx_f), (0.0, Ly_f)),
@@ -451,7 +451,7 @@ function init_orszag_tang_2d3v!(;
     coll = nu > 0 ? KoshkarovCubicCollisions(nu) : NoCollisions()
 
     sp_e = HermiteSpecies(:e; q = -1.0, m = 1.0, Nv = Nv, alpha = αe, collisions = coll, FT = FT)
-    sp_i = HermiteSpecies(:i; q =  1.0, m = mi_me, Nv = Nv, alpha = αi, collisions = coll, FT = FT)
+    sp_i = HermiteSpecies(:i; q = 1.0, m = mi_me, Nv = Nv, alpha = αi, collisions = coll, FT = FT)
 
     sim = HermiteSimulation(;
         dim = 2, N_cells = (Nx, Ny), x_bounds = ((0.0, Float64(Lx)), (0.0, Float64(Ly))),
@@ -464,11 +464,11 @@ function init_orszag_tang_2d3v!(;
     init_fields!(
         sim;
         Bx = (x, y, z) -> -δB * sin(ky * y + 4.1),
-        By = (x, y, z) ->  δB * sin(2.0 * kx * x + 2.3),
+        By = (x, y, z) -> δB * sin(2.0 * kx * x + 2.3),
         Bz = 1.0,
     )
     Vxe = (x, y, z) -> -δB * va * sin(ky * y + 0.5)
-    Vye = (x, y, z) ->  δB * va * sin(kx * x + 1.4)
+    Vye = (x, y, z) -> δB * va * sin(kx * x + 1.4)
     Vze = (x, y, z) -> -(δB / wpe_wce) * (2.0 * kx * cos(2.0 * kx * x + 2.3) + ky * cos(ky * y + 4.1))
     init_maxwellian!(sim, 1; density = 1.0, Vx = Vxe, Vy = Vye, Vz = Vze)
     init_maxwellian!(sim, 2; density = 1.0, Vx = Vxe, Vy = Vye, Vz = 0.0)

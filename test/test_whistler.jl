@@ -60,11 +60,11 @@ end
     y_fit = log.(b1s[idx])
     t_mean = sum(t_fit) / length(t_fit)
     y_mean = sum(y_fit) / length(y_fit)
-    gamma = sum((t_fit .- t_mean) .* (y_fit .- y_mean)) / sum((t_fit .- t_mean).^2)
+    gamma = sum((t_fit .- t_mean) .* (y_fit .- y_mean)) / sum((t_fit .- t_mean) .^ 2)
 
     # Theoretical linear growth rate from Koshkarov Sec. 8.2 is γ = 0.035
-    @test 0.030 < gamma < 0.042
+    @test 0.03 < gamma < 0.042
     @test b1s[end] > 5.0 * b1s[1]
-    @test abs(d1.particle_numbers[1] - d0.particle_numbers[1]) / d0.particle_numbers[1] < 1e-12
-    @test abs(d1.total_energy - d0.total_energy) / d0.total_energy < 1e-5
+    @test abs(d1.particle_numbers[1] - d0.particle_numbers[1]) / d0.particle_numbers[1] < 1.0e-12
+    @test abs(d1.total_energy - d0.total_energy) / d0.total_energy < 1.0e-5
 end

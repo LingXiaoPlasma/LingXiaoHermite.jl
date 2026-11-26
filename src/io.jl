@@ -157,11 +157,11 @@ function compute_diagnostics(sim)::SimulationDiagnostics
                             dgy = 2.0 * inv_dx[2] * D[ay, g]
                             dgz = 2.0 * inv_dx[3] * D[az, g]
                             divE += dgx * ex[i, j, k, node_index_3d(g, ay, az, P)] +
-                                    dgy * ey[i, j, k, node_index_3d(ax, g, az, P)] +
-                                    dgz * ez[i, j, k, node_index_3d(ax, ay, g, P)]
+                                dgy * ey[i, j, k, node_index_3d(ax, g, az, P)] +
+                                dgz * ez[i, j, k, node_index_3d(ax, ay, g, P)]
                             divB += dgx * bx[i, j, k, node_index_3d(g, ay, az, P)] +
-                                    dgy * by[i, j, k, node_index_3d(ax, g, az, P)] +
-                                    dgz * bz[i, j, k, node_index_3d(ax, ay, g, P)]
+                                dgy * by[i, j, k, node_index_3d(ax, g, az, P)] +
+                                dgz * bz[i, j, k, node_index_3d(ax, ay, g, P)]
                         end
                         loc_divB2 += wt * divB^2
                         loc_gauss2 += wt * (divE - Ω * rho[i, j, k, s])^2
@@ -265,7 +265,7 @@ function write_hermite_plotfile(filename::AbstractString, sim; hdf5::Bool = fals
                     c100 = Mx >= 2 ? Float64(C[2, 1, 1, s, ix, jy, kz]) : 0.0
                     c010 = My >= 2 ? Float64(C[1, 2, 1, s, ix, jy, kz]) : 0.0
                     c001 = Mz >= 2 ? Float64(C[1, 1, 2, s, ix, jy, kz]) : 0.0
-                    n_acc  += wt * c000
+                    n_acc += wt * c000
                     vx_acc += wt * (ux * c000 + αx * inv_sqrt2 * c100)
                     vy_acc += wt * (uy * c000 + αy * inv_sqrt2 * c010)
                     vz_acc += wt * (uz * c000 + αz * inv_sqrt2 * c001)
@@ -300,8 +300,10 @@ function save_checkpoint(filename::AbstractString, sim)
     path = nprocs > 1 ? "$(filename).rank$(rank).jld2" : String(filename)
 
     em_data = Dict{Symbol, Vector{Array{Float64, 4}}}()
-    for (nm, mf) in ((:Ex, sim.fields.Ex), (:Ey, sim.fields.Ey), (:Ez, sim.fields.Ez),
-                     (:Bx, sim.fields.Bx), (:By, sim.fields.By), (:Bz, sim.fields.Bz))
+    for (nm, mf) in (
+            (:Ex, sim.fields.Ex), (:Ey, sim.fields.Ey), (:Ez, sim.fields.Ez),
+            (:Bx, sim.fields.Bx), (:By, sim.fields.By), (:Bz, sim.fields.Bz),
+        )
         arrs = Array{Float64, 4}[]
         AMReX.each_fab(mf) do _, vbx, arr
             rx, ry, rz = AMReX.bounds(vbx)
@@ -332,8 +334,10 @@ function load_checkpoint!(filename::AbstractString, sim)
     sim.dt = Float64(data["dt"])
     em_data = data["em"]
 
-    for (nm, mf) in ((:Ex, sim.fields.Ex), (:Ey, sim.fields.Ey), (:Ez, sim.fields.Ez),
-                     (:Bx, sim.fields.Bx), (:By, sim.fields.By), (:Bz, sim.fields.Bz))
+    for (nm, mf) in (
+            (:Ex, sim.fields.Ex), (:Ey, sim.fields.Ey), (:Ez, sim.fields.Ez),
+            (:Bx, sim.fields.Bx), (:By, sim.fields.By), (:Bz, sim.fields.Bz),
+        )
         arrs = em_data[nm]
         idx = 0
         AMReX.each_fab(mf) do _, vbx, arr

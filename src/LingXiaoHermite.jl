@@ -42,10 +42,10 @@ include("io.jl")
 include("simulation.jl")
 
 export GLLBasis, gll_basis, node_index_1d, node_index_2d, node_index_3d,
-       spatial_node_weights, cell_node_coord
+    spatial_node_weights, cell_node_coord
 export AbstractCollisionModel, NoCollisions, KoshkarovCubicCollisions, HyperCollisions,
-       HermiteSpecies, n_hermite, maxwellian_hermite_coeff, evaluate_vdf,
-       build_streaming_matrices, build_collision_rates
+    HermiteSpecies, n_hermite, maxwellian_hermite_coeff, evaluate_vdf,
+    build_streaming_matrices, build_collision_rates
 export HermiteGrid, ndim_spatial, n_levels, total_spatial_cells
 export MaxwellFields, fill_em_ghosts!
 export SpeciesPatch, SpeciesState, exchange_face_traces!
@@ -53,11 +53,11 @@ export compute_moments!, maxwell_rhs!
 export vlasov_rhs!, compute_rhs!
 export compute_cfl_dt, ssprk3_step!, bs32_step!, rk4_step!, rkf45_step!
 export SimulationDiagnostics, compute_diagnostics, write_hermite_plotfile,
-       save_checkpoint, load_checkpoint!, write_vtk_fields,
-       AbstractCallback, SummaryCallback, PlotfileCallback, CheckpointCallback
+    save_checkpoint, load_checkpoint!, write_vtk_fields,
+    AbstractCallback, SummaryCallback, PlotfileCallback, CheckpointCallback
 export HermiteSimulation, step!, run_simulation!, init_fields!,
-       init_maxwellian!, init_whistler_1d3v!, init_tearing_2d3v!, init_orszag_tang_2d3v!,
-       reverse_time_state!
+    init_maxwellian!, init_whistler_1d3v!, init_tearing_2d3v!, init_orszag_tang_2d3v!,
+    reverse_time_state!
 
 include("precompile.jl")
 

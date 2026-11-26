@@ -229,7 +229,7 @@ end
                         acc_lo = zero(FT)
                         for n2 in 1:Mx
                             c_r = ix < nx ? C[n2, m, p, s_lo, ix + 1, jy, kz] : x_hi_nbr[n2, m, p, f, jy, kz]
-                            c_l = ix > 1  ? C[n2, m, p, s_hi, ix - 1, jy, kz] : x_lo_nbr[n2, m, p, f, jy, kz]
+                            c_l = ix > 1 ? C[n2, m, p, s_hi, ix - 1, jy, kz] : x_lo_nbr[n2, m, p, f, jy, kz]
                             acc_hi += Axn[n, n2] * (c_r - C[n2, m, p, s_hi, ix, jy, kz])
                             acc_lo += Axp[n, n2] * (c_l - C[n2, m, p, s_lo, ix, jy, kz])
                         end
@@ -268,7 +268,7 @@ end
                             acc_lo = zero(FT)
                             for m2 in 1:My
                                 c_r = jy < ny ? C[n, m2, p, s_lo, ix, jy + 1, kz] : y_hi_nbr[n, m2, p, f, ix, kz]
-                                c_l = jy > 1  ? C[n, m2, p, s_hi, ix, jy - 1, kz] : y_lo_nbr[n, m2, p, f, ix, kz]
+                                c_l = jy > 1 ? C[n, m2, p, s_hi, ix, jy - 1, kz] : y_lo_nbr[n, m2, p, f, ix, kz]
                                 acc_hi += Ayn[m, m2] * (c_r - C[n, m2, p, s_hi, ix, jy, kz])
                                 acc_lo += Ayp[m, m2] * (c_l - C[n, m2, p, s_lo, ix, jy, kz])
                             end
@@ -308,7 +308,7 @@ end
                             acc_lo = zero(FT)
                             for p2 in 1:Mz
                                 c_r = kz < nz ? C[n, m, p2, s_lo, ix, jy, kz + 1] : z_hi_nbr[n, m, p2, f, ix, jy]
-                                c_l = kz > 1  ? C[n, m, p2, s_hi, ix, jy, kz - 1] : z_lo_nbr[n, m, p2, f, ix, jy]
+                                c_l = kz > 1 ? C[n, m, p2, s_hi, ix, jy, kz - 1] : z_lo_nbr[n, m, p2, f, ix, jy]
                                 acc_hi += Azn[p, p2] * (c_r - C[n, m, p2, s_hi, ix, jy, kz])
                                 acc_lo += Azp[p, p2] * (c_l - C[n, m, p2, s_lo, ix, jy, kz])
                             end

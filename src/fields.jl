@@ -195,12 +195,12 @@ function fill_em_ghosts!(
     P = grid.P
     if bc_type === :perfect_conductor
         # PEC: tangential E odd (-1), normal E even (+1); normal B odd (-1), tangential B even (+1)
-        _fill_single_em_ghost!(fields.Ex, geom, P, Val(ND), per, ( 1.0, -1.0, -1.0))
-        _fill_single_em_ghost!(fields.Ey, geom, P, Val(ND), per, (-1.0,  1.0, -1.0))
-        _fill_single_em_ghost!(fields.Ez, geom, P, Val(ND), per, (-1.0, -1.0,  1.0))
-        _fill_single_em_ghost!(fields.Bx, geom, P, Val(ND), per, (-1.0,  1.0,  1.0))
-        _fill_single_em_ghost!(fields.By, geom, P, Val(ND), per, ( 1.0, -1.0,  1.0))
-        _fill_single_em_ghost!(fields.Bz, geom, P, Val(ND), per, ( 1.0,  1.0, -1.0))
+        _fill_single_em_ghost!(fields.Ex, geom, P, Val(ND), per, (1.0, -1.0, -1.0))
+        _fill_single_em_ghost!(fields.Ey, geom, P, Val(ND), per, (-1.0, 1.0, -1.0))
+        _fill_single_em_ghost!(fields.Ez, geom, P, Val(ND), per, (-1.0, -1.0, 1.0))
+        _fill_single_em_ghost!(fields.Bx, geom, P, Val(ND), per, (-1.0, 1.0, 1.0))
+        _fill_single_em_ghost!(fields.By, geom, P, Val(ND), per, (1.0, -1.0, 1.0))
+        _fill_single_em_ghost!(fields.Bz, geom, P, Val(ND), per, (1.0, 1.0, -1.0))
     else
         ones3 = (1.0, 1.0, 1.0)
         _fill_single_em_ghost!(fields.Ex, geom, P, Val(ND), per, ones3)

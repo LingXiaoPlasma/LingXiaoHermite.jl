@@ -47,8 +47,8 @@ function setup_two_stream(;
     vT = (Float64(vth), 1.0 / sqrt(2.0), 1.0 / sqrt(2.0))
     c_beam = [
         0.5 * (
-            maxwellian_hermite_coeff(n, 0, 0, 1.0, ( Float64(v0), 0.0, 0.0), vT, sp_e.u, sp_e.alpha) +
-            maxwellian_hermite_coeff(n, 0, 0, 1.0, (-Float64(v0), 0.0, 0.0), vT, sp_e.u, sp_e.alpha)
+            maxwellian_hermite_coeff(n, 0, 0, 1.0, (Float64(v0), 0.0, 0.0), vT, sp_e.u, sp_e.alpha) +
+                maxwellian_hermite_coeff(n, 0, 0, 1.0, (-Float64(v0), 0.0, 0.0), vT, sp_e.u, sp_e.alpha)
         ) for n in 0:Int(Nvx)
     ]
     for patch in st.patches

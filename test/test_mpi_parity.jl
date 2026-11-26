@@ -13,8 +13,10 @@ try
 
     @testset "LingXiaoHermite MPI Parity (nprocs = $nprocs, rank = $rank)" begin
         # 1D3V multi-patch run distributed across MPI ranks
-        sp_e = HermiteSpecies(:e; q = -1.0, m = 1.0, Nv = (4, 4, 4), alpha = (0.2, 0.2, 0.2),
-                              collisions = KoshkarovCubicCollisions(0.5))
+        sp_e = HermiteSpecies(
+            :e; q = -1.0, m = 1.0, Nv = (4, 4, 4), alpha = (0.2, 0.2, 0.2),
+            collisions = KoshkarovCubicCollisions(0.5)
+        )
         sim1 = HermiteSimulation(;
             dim = 1, N_cells = (16,), x_bounds = ((0.0, 2π),),
             species = [sp_e], P = 3, max_grid_size = 4,
@@ -28,8 +30,8 @@ try
         end
         d1 = compute_diagnostics(sim1)
 
-        @test abs(d1.particle_numbers[1] - d0.particle_numbers[1]) / d0.particle_numbers[1] < 1e-13
-        @test abs(d1.total_energy - d0.total_energy) / d0.total_energy < 1e-6
+        @test abs(d1.particle_numbers[1] - d0.particle_numbers[1]) / d0.particle_numbers[1] < 1.0e-13
+        @test abs(d1.total_energy - d0.total_energy) / d0.total_energy < 1.0e-6
 
         # 2D3V multi-patch run distributed across MPI ranks
         sim2 = HermiteSimulation(;
@@ -45,8 +47,8 @@ try
         end
         d2_1 = compute_diagnostics(sim2)
 
-        @test abs(d2_1.particle_numbers[1] - d2_0.particle_numbers[1]) / d2_0.particle_numbers[1] < 1e-13
-        @test abs(d2_1.total_energy - d2_0.total_energy) / d2_0.total_energy < 1e-5
+        @test abs(d2_1.particle_numbers[1] - d2_0.particle_numbers[1]) / d2_0.particle_numbers[1] < 1.0e-13
+        @test abs(d2_1.total_energy - d2_0.total_energy) / d2_0.total_energy < 1.0e-5
     end
 finally
     AMReX.amrex_finalize()

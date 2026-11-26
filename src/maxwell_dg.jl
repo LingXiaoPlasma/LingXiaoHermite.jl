@@ -49,9 +49,9 @@ function compute_moments!(
                     c001 = Mz >= 2 ? Float64(C[1, 1, 2, s, ix, jy, kz]) : 0.0
 
                     rho_arr[ig, jg, kg, s] += q_vol * c000
-                    jx_arr[ig, jg, kg, s]  += q_vol * (ux * c000 + αx * inv_sqrt2 * c100)
-                    jy_arr[ig, jg, kg, s]  += q_vol * (uy * c000 + αy * inv_sqrt2 * c010)
-                    jz_arr[ig, jg, kg, s]  += q_vol * (uz * c000 + αz * inv_sqrt2 * c001)
+                    jx_arr[ig, jg, kg, s] += q_vol * (ux * c000 + αx * inv_sqrt2 * c100)
+                    jy_arr[ig, jg, kg, s] += q_vol * (uy * c000 + αy * inv_sqrt2 * c010)
+                    jz_arr[ig, jg, kg, s] += q_vol * (uz * c000 + αz * inv_sqrt2 * c001)
                 end
             end
         end
@@ -117,20 +117,20 @@ end
             dEz = ez[i + 1, j, k, 1] - ez[i, j, k, P]
             dBy = by[i + 1, j, k, 1] - by[i, j, k, P]
             dBz = bz[i + 1, j, k, 1] - bz[i, j, k, P]
-            rhs_ey[i, j, k, P] -= c_x_hi * ( dBz - tau * dEy)
+            rhs_ey[i, j, k, P] -= c_x_hi * (dBz - tau * dEy)
             rhs_ez[i, j, k, P] -= c_x_hi * (-dBy - tau * dEz)
             rhs_by[i, j, k, P] -= c_x_hi * (-dEz - tau * dBy)
-            rhs_bz[i, j, k, P] -= c_x_hi * ( dEy - tau * dBz)
+            rhs_bz[i, j, k, P] -= c_x_hi * (dEy - tau * dBz)
 
             # Left face (i-1/2): Δ⁻U = U_{i, 1} - U_{i-1, P}
             dEy = ey[i, j, k, 1] - ey[i - 1, j, k, P]
             dEz = ez[i, j, k, 1] - ez[i - 1, j, k, P]
             dBy = by[i, j, k, 1] - by[i - 1, j, k, P]
             dBz = bz[i, j, k, 1] - bz[i - 1, j, k, P]
-            rhs_ey[i, j, k, 1] -= c_x_lo * ( dBz + tau * dEy)
+            rhs_ey[i, j, k, 1] -= c_x_lo * (dBz + tau * dEy)
             rhs_ez[i, j, k, 1] -= c_x_lo * (-dBy + tau * dEz)
             rhs_by[i, j, k, 1] -= c_x_lo * (-dEz + tau * dBy)
-            rhs_bz[i, j, k, 1] -= c_x_lo * ( dEy + tau * dBz)
+            rhs_bz[i, j, k, 1] -= c_x_lo * (dEy + tau * dBz)
         elseif ND == 2
             for ay in 1:P
                 if P > 1
@@ -157,19 +157,19 @@ end
                 dEz = ez[i + 1, j, k, s1] - ez[i, j, k, sP]
                 dBy = by[i + 1, j, k, s1] - by[i, j, k, sP]
                 dBz = bz[i + 1, j, k, s1] - bz[i, j, k, sP]
-                rhs_ey[i, j, k, sP] -= c_x_hi * ( dBz - tau * dEy)
+                rhs_ey[i, j, k, sP] -= c_x_hi * (dBz - tau * dEy)
                 rhs_ez[i, j, k, sP] -= c_x_hi * (-dBy - tau * dEz)
                 rhs_by[i, j, k, sP] -= c_x_hi * (-dEz - tau * dBy)
-                rhs_bz[i, j, k, sP] -= c_x_hi * ( dEy - tau * dBz)
+                rhs_bz[i, j, k, sP] -= c_x_hi * (dEy - tau * dBz)
 
                 dEy = ey[i, j, k, s1] - ey[i - 1, j, k, sP]
                 dEz = ez[i, j, k, s1] - ez[i - 1, j, k, sP]
                 dBy = by[i, j, k, s1] - by[i - 1, j, k, sP]
                 dBz = bz[i, j, k, s1] - bz[i - 1, j, k, sP]
-                rhs_ey[i, j, k, s1] -= c_x_lo * ( dBz + tau * dEy)
+                rhs_ey[i, j, k, s1] -= c_x_lo * (dBz + tau * dEy)
                 rhs_ez[i, j, k, s1] -= c_x_lo * (-dBy + tau * dEz)
                 rhs_by[i, j, k, s1] -= c_x_lo * (-dEz + tau * dBy)
-                rhs_bz[i, j, k, s1] -= c_x_lo * ( dEy + tau * dBz)
+                rhs_bz[i, j, k, s1] -= c_x_lo * (dEy + tau * dBz)
             end
         else
             for az in 1:P, ay in 1:P
@@ -197,19 +197,19 @@ end
                 dEz = ez[i + 1, j, k, s1] - ez[i, j, k, sP]
                 dBy = by[i + 1, j, k, s1] - by[i, j, k, sP]
                 dBz = bz[i + 1, j, k, s1] - bz[i, j, k, sP]
-                rhs_ey[i, j, k, sP] -= c_x_hi * ( dBz - tau * dEy)
+                rhs_ey[i, j, k, sP] -= c_x_hi * (dBz - tau * dEy)
                 rhs_ez[i, j, k, sP] -= c_x_hi * (-dBy - tau * dEz)
                 rhs_by[i, j, k, sP] -= c_x_hi * (-dEz - tau * dBy)
-                rhs_bz[i, j, k, sP] -= c_x_hi * ( dEy - tau * dBz)
+                rhs_bz[i, j, k, sP] -= c_x_hi * (dEy - tau * dBz)
 
                 dEy = ey[i, j, k, s1] - ey[i - 1, j, k, sP]
                 dEz = ez[i, j, k, s1] - ez[i - 1, j, k, sP]
                 dBy = by[i, j, k, s1] - by[i - 1, j, k, sP]
                 dBz = bz[i, j, k, s1] - bz[i - 1, j, k, sP]
-                rhs_ey[i, j, k, s1] -= c_x_lo * ( dBz + tau * dEy)
+                rhs_ey[i, j, k, s1] -= c_x_lo * (dBz + tau * dEy)
                 rhs_ez[i, j, k, s1] -= c_x_lo * (-dBy + tau * dEz)
                 rhs_by[i, j, k, s1] -= c_x_lo * (-dEz + tau * dBy)
-                rhs_bz[i, j, k, s1] -= c_x_lo * ( dEy + tau * dBz)
+                rhs_bz[i, j, k, s1] -= c_x_lo * (dEy + tau * dBz)
             end
         end
     end
@@ -246,8 +246,8 @@ end
                     dBx = bx[i, j + 1, k, s1] - bx[i, j, k, sP]
                     dBz = bz[i, j + 1, k, s1] - bz[i, j, k, sP]
                     rhs_ex[i, j, k, sP] -= c_y_hi * (-dBz - tau * dEx)
-                    rhs_ez[i, j, k, sP] -= c_y_hi * ( dBx - tau * dEz)
-                    rhs_bx[i, j, k, sP] -= c_y_hi * ( dEz - tau * dBx)
+                    rhs_ez[i, j, k, sP] -= c_y_hi * (dBx - tau * dEz)
+                    rhs_bx[i, j, k, sP] -= c_y_hi * (dEz - tau * dBx)
                     rhs_bz[i, j, k, sP] -= c_y_hi * (-dEx - tau * dBz)
 
                     dEx = ex[i, j, k, s1] - ex[i, j - 1, k, sP]
@@ -255,8 +255,8 @@ end
                     dBx = bx[i, j, k, s1] - bx[i, j - 1, k, sP]
                     dBz = bz[i, j, k, s1] - bz[i, j - 1, k, sP]
                     rhs_ex[i, j, k, s1] -= c_y_lo * (-dBz + tau * dEx)
-                    rhs_ez[i, j, k, s1] -= c_y_lo * ( dBx + tau * dEz)
-                    rhs_bx[i, j, k, s1] -= c_y_lo * ( dEz + tau * dBx)
+                    rhs_ez[i, j, k, s1] -= c_y_lo * (dBx + tau * dEz)
+                    rhs_bx[i, j, k, s1] -= c_y_lo * (dEz + tau * dBx)
                     rhs_bz[i, j, k, s1] -= c_y_lo * (-dEx + tau * dBz)
                 end
             else
@@ -286,8 +286,8 @@ end
                     dBx = bx[i, j + 1, k, s1] - bx[i, j, k, sP]
                     dBz = bz[i, j + 1, k, s1] - bz[i, j, k, sP]
                     rhs_ex[i, j, k, sP] -= c_y_hi * (-dBz - tau * dEx)
-                    rhs_ez[i, j, k, sP] -= c_y_hi * ( dBx - tau * dEz)
-                    rhs_bx[i, j, k, sP] -= c_y_hi * ( dEz - tau * dBx)
+                    rhs_ez[i, j, k, sP] -= c_y_hi * (dBx - tau * dEz)
+                    rhs_bx[i, j, k, sP] -= c_y_hi * (dEz - tau * dBx)
                     rhs_bz[i, j, k, sP] -= c_y_hi * (-dEx - tau * dBz)
 
                     dEx = ex[i, j, k, s1] - ex[i, j - 1, k, sP]
@@ -295,8 +295,8 @@ end
                     dBx = bx[i, j, k, s1] - bx[i, j - 1, k, sP]
                     dBz = bz[i, j, k, s1] - bz[i, j - 1, k, sP]
                     rhs_ex[i, j, k, s1] -= c_y_lo * (-dBz + tau * dEx)
-                    rhs_ez[i, j, k, s1] -= c_y_lo * ( dBx + tau * dEz)
-                    rhs_bx[i, j, k, s1] -= c_y_lo * ( dEz + tau * dBx)
+                    rhs_ez[i, j, k, s1] -= c_y_lo * (dBx + tau * dEz)
+                    rhs_bx[i, j, k, s1] -= c_y_lo * (dEz + tau * dBx)
                     rhs_bz[i, j, k, s1] -= c_y_lo * (-dEx + tau * dBz)
                 end
             end
@@ -333,19 +333,19 @@ end
                 dEy = ey[i, j, k + 1, s1] - ey[i, j, k, sP]
                 dBx = bx[i, j, k + 1, s1] - bx[i, j, k, sP]
                 dBy = by[i, j, k + 1, s1] - by[i, j, k, sP]
-                rhs_ex[i, j, k, sP] -= c_z_hi * ( dBy - tau * dEx)
+                rhs_ex[i, j, k, sP] -= c_z_hi * (dBy - tau * dEx)
                 rhs_ey[i, j, k, sP] -= c_z_hi * (-dBx - tau * dEy)
                 rhs_bx[i, j, k, sP] -= c_z_hi * (-dEy - tau * dBx)
-                rhs_by[i, j, k, sP] -= c_z_hi * ( dEx - tau * dBy)
+                rhs_by[i, j, k, sP] -= c_z_hi * (dEx - tau * dBy)
 
                 dEx = ex[i, j, k, s1] - ex[i, j, k - 1, sP]
                 dEy = ey[i, j, k, s1] - ey[i, j, k - 1, sP]
                 dBx = bx[i, j, k, s1] - bx[i, j, k - 1, sP]
                 dBy = by[i, j, k, s1] - by[i, j, k - 1, sP]
-                rhs_ex[i, j, k, s1] -= c_z_lo * ( dBy + tau * dEx)
+                rhs_ex[i, j, k, s1] -= c_z_lo * (dBy + tau * dEx)
                 rhs_ey[i, j, k, s1] -= c_z_lo * (-dBx + tau * dEy)
                 rhs_bx[i, j, k, s1] -= c_z_lo * (-dEy + tau * dBx)
-                rhs_by[i, j, k, s1] -= c_z_lo * ( dEx + tau * dBy)
+                rhs_by[i, j, k, s1] -= c_z_lo * (dEx + tau * dBy)
             end
         end
     end

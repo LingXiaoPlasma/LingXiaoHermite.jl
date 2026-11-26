@@ -61,7 +61,7 @@ function _stage_combine!(sim, a::Float64, b::Float64, c_dt::Float64)
     for comp in 1:6
         AMReX.each_fab(em[comp]) do mfi, vbx, u_arr
             u0_arr = AMReX.array4(em0[comp], mfi)
-            r_arr  = AMReX.array4(rhs[comp], mfi)
+            r_arr = AMReX.array4(rhs[comp], mfi)
             rx, ry, rz = AMReX.bounds(vbx)
             nn = sim.fields.n_nodes
             @inbounds for s in 1:nn, k in rz, j in ry, i in rx
@@ -220,8 +220,10 @@ function bs32_step!(
         _copy_rhs_to_stage!(k3_em, k3_sp, sim)
 
         # 3rd-order solution: U_new = U0 + dt * (2/9 k1 + 1/3 k2 + 4/9 k3)
-        _set_from_stages!(sim, dt_try, (2.0 / 9.0, 1.0 / 3.0, 4.0 / 9.0),
-                          (k1_em, k2_em, k3_em), (k1_sp, k2_sp, k3_sp))
+        _set_from_stages!(
+            sim, dt_try, (2.0 / 9.0, 1.0 / 3.0, 4.0 / 9.0),
+            (k1_em, k2_em, k3_em), (k1_sp, k2_sp, k3_sp)
+        )
 
         if !adaptive
             sim.t += dt_try
@@ -282,6 +284,7 @@ function bs32_step!(
             dt_try *= fac
         end
     end
+    return
 end
 
 """
@@ -345,18 +348,24 @@ function rkf45_step!(sim, dt::Float64)
     compute_rhs!(sim)
     _copy_rhs_to_stage!(k3_em, k3_sp, sim)
 
-    _set_from_stages!(sim, dt, (1932.0 / 2197.0, -7200.0 / 2197.0, 7296.0 / 2197.0),
-                      (k1_em, k2_em, k3_em), (k1_sp, k2_sp, k3_sp))
+    _set_from_stages!(
+        sim, dt, (1932.0 / 2197.0, -7200.0 / 2197.0, 7296.0 / 2197.0),
+        (k1_em, k2_em, k3_em), (k1_sp, k2_sp, k3_sp)
+    )
     compute_rhs!(sim)
     _copy_rhs_to_stage!(k4_em, k4_sp, sim)
 
-    _set_from_stages!(sim, dt, (439.0 / 216.0, -8.0, 3680.0 / 513.0, -845.0 / 4104.0),
-                      (k1_em, k2_em, k3_em, k4_em), (k1_sp, k2_sp, k3_sp, k4_sp))
+    _set_from_stages!(
+        sim, dt, (439.0 / 216.0, -8.0, 3680.0 / 513.0, -845.0 / 4104.0),
+        (k1_em, k2_em, k3_em, k4_em), (k1_sp, k2_sp, k3_sp, k4_sp)
+    )
     compute_rhs!(sim)
     _copy_rhs_to_stage!(k5_em, k5_sp, sim)
 
-    _set_from_stages!(sim, dt, (-8.0 / 27.0, 2.0, -3544.0 / 2565.0, 1859.0 / 4104.0, -11.0 / 40.0),
-                      (k1_em, k2_em, k3_em, k4_em, k5_em), (k1_sp, k2_sp, k3_sp, k4_sp, k5_sp))
+    _set_from_stages!(
+        sim, dt, (-8.0 / 27.0, 2.0, -3544.0 / 2565.0, 1859.0 / 4104.0, -11.0 / 40.0),
+        (k1_em, k2_em, k3_em, k4_em, k5_em), (k1_sp, k2_sp, k3_sp, k4_sp, k5_sp)
+    )
     compute_rhs!(sim)
     _copy_rhs_to_stage!(k6_em, k6_sp, sim)
 

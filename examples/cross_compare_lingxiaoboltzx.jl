@@ -143,7 +143,7 @@ function main()
     @printf("%-28s | %18.4f | %18.4f | %s\n", "Two-stream max W_E", f(h, "ts_we_max"), f(l, "ts_we_max"), "~1.5")
     @printf("%-28s | %18.2f | %18.2f | %s\n", "Two-stream t_sat", f(h, "ts_t_sat"), f(l, "ts_t_sat"), "~11-13")
     @printf("%-28s | %16.3f s | %16.3f s | %s\n", "Two-stream wall time", f(h, "ts_time"), f(l, "ts_time"), "-")
-    println("==========================================================================")
+    return println("==========================================================================")
 end
 
 if abspath(PROGRAM_FILE) == @__FILE__

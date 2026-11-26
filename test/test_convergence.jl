@@ -14,7 +14,7 @@ function _time_reversibility_l2_error(Nx::Int, P::Int, flux::Symbol; T::Float64 
     αi = (sqrt(2.0) * vTi, sqrt(2.0) * vTi, sqrt(2.0) * vTi)
 
     sp_e = HermiteSpecies(:e; q = -1.0, m = 1.0, Nv = (3, 3, 3), alpha = αe)
-    sp_i = HermiteSpecies(:i; q =  1.0, m = mi_me, Nv = (3, 3, 3), alpha = αi)
+    sp_i = HermiteSpecies(:i; q = 1.0, m = mi_me, Nv = (3, 3, 3), alpha = αi)
 
     sim = HermiteSimulation(;
         dim = 1, N_cells = (Nx,), x_bounds = ((0.0, 1.0),),
@@ -84,7 +84,7 @@ end
 
 @testset "Spatial Convergence (Koshkarov Sec. 8.1 Time-Reversibility)" begin
     # Match Koshkarov Sec. 8.1 final time T = 1.0 so waves cross multiple cells
-    for (P, Nx1, Nx2, expected_order) in ((1, 24, 48, 0.80), (2, 24, 48, 1.75), (3, 16, 32, 2.85))
+    for (P, Nx1, Nx2, expected_order) in ((1, 24, 48, 0.8), (2, 24, 48, 1.75), (3, 16, 32, 2.85))
         dt1 = P == 3 ? 0.005 : 0.004
         dt2 = 0.5 * dt1
         eC1, eE1 = _time_reversibility_l2_error(Nx1, P, :central; T = 1.0, dt = dt1)

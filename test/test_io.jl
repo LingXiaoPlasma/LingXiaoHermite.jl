@@ -38,8 +38,8 @@ using LingXiaoHermite
         d_restored = compute_diagnostics(sim)
         @test sim.t == d_ref.t
         @test sim.step == d_ref.step
-        @test isapprox(d_restored.total_energy, d_ref.total_energy; rtol = 1e-14)
-        @test isapprox(d_restored.particle_numbers[1], d_ref.particle_numbers[1]; rtol = 1e-14)
+        @test isapprox(d_restored.total_energy, d_ref.total_energy; rtol = 1.0e-14)
+        @test isapprox(d_restored.particle_numbers[1], d_ref.particle_numbers[1]; rtol = 1.0e-14)
 
         # 4. Callbacks
         io_buf = IOBuffer()

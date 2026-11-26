@@ -13,7 +13,7 @@ concurrency:
 
 jobs:
   ci:
-    uses: LingXiaoPlasma/.github/.github/workflows/ci-julia.yml@main
+    uses: henry2004y/LingXiaoDotGithub/.github/workflows/ci-julia.yml@main
     with:
       julia-versions: '["1.11", "1"]'
       os-list: '["ubuntu-latest"]'

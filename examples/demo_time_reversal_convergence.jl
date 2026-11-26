@@ -23,7 +23,7 @@ function _time_reversal_error(Nx::Int, P::Int, flux::Symbol; T::Float64 = 0.2, d
     αi = ntuple(d -> sqrt(2.0) * vTi[d], Val(3))
 
     sp_e = HermiteSpecies(:e; q = -1.0, m = 1.0, Nv = (3, 3, 3), alpha = αe, collisions = NoCollisions())
-    sp_i = HermiteSpecies(:i; q =  1.0, m = mi_me, Nv = (3, 3, 3), alpha = αi, collisions = NoCollisions())
+    sp_i = HermiteSpecies(:i; q = 1.0, m = mi_me, Nv = (3, 3, 3), alpha = αi, collisions = NoCollisions())
 
     sim = HermiteSimulation(;
         dim = 1, N_cells = (Nx,), x_bounds = ((0.0, 1.0),),
@@ -93,8 +93,8 @@ function _time_reversal_error(Nx::Int, P::Int, flux::Symbol; T::Float64 = 0.2, d
     _, Bz1 = extract_1d_field(sim.fields.Bz, sim.basis_f64, sim.grid)
 
     wts = repeat(0.5 * dx .* collect(w), Nx)
-    err_E = sqrt(sum(wts .* ((Ex1 .- Ex0).^2 .+ (Ey1 .- Ey0).^2 .+ (Ez1 .- Ez0).^2)))
-    err_B = sqrt(sum(wts .* ((Bx1 .- Bx0).^2 .+ (By1 .- By0).^2 .+ (Bz1 .- Bz0).^2)))
+    err_E = sqrt(sum(wts .* ((Ex1 .- Ex0) .^ 2 .+ (Ey1 .- Ey0) .^ 2 .+ (Ez1 .- Ez0) .^ 2)))
+    err_B = sqrt(sum(wts .* ((Bx1 .- Bx0) .^ 2 .+ (By1 .- By0) .^ 2 .+ (Bz1 .- Bz0) .^ 2)))
     return (; dof = Nx * P, err_fe = sqrt(err_fe2), err_E = err_E, err_B = err_B)
 end
 
@@ -114,8 +114,8 @@ function run_demo_time_reversal_convergence(;
             push!(dofs, r.dof); push!(e_fe, r.err_fe); push!(e_E, r.err_E); push!(e_B, r.err_B)
         end
         ord_fe = log(e_fe[end - 1] / e_fe[end]) / log(dofs[end] / dofs[end - 1])
-        ord_E  = log(e_E[end - 1]  / e_E[end])  / log(dofs[end] / dofs[end - 1])
-        ord_B  = log(e_B[end - 1]  / e_B[end])  / log(dofs[end] / dofs[end - 1])
+        ord_E = log(e_E[end - 1] / e_E[end]) / log(dofs[end] / dofs[end - 1])
+        ord_B = log(e_B[end - 1] / e_B[end]) / log(dofs[end] / dofs[end - 1])
         results[(flux, P)] = (; dofs, err_fe = e_fe, err_E = e_E, err_B = e_B, ord_fe, ord_E, ord_B)
     end
     return (; P_list = collect(P_list), Nx_list = collect(Nx_list), results = results)

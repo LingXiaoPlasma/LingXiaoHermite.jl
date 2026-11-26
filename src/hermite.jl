@@ -217,14 +217,16 @@ function _maxwellian_1d_coeff(ζ::Int, V::Float64, vT::Float64, u::Float64, α::
         # Evaluate physicists' Hermite polynomial H_ζ(ξ) via recurrence
         h0 = 1.0
         h1 = 2.0 * ξ
-        hζ = ζ == 0 ? h0 : (ζ == 1 ? h1 : begin
-            hp, hc = h0, h1
-            for k in 2:ζ
-                hn = 2.0 * ξ * hc - 2.0 * (k - 1) * hp
-                hp, hc = hc, hn
-            end
-            hc
-        end)
+        hζ = ζ == 0 ? h0 : (
+                ζ == 1 ? h1 : begin
+                    hp, hc = h0, h1
+                    for k in 2:ζ
+                        hn = 2.0 * ξ * hc - 2.0 * (k - 1) * hp
+                        hp, hc = hc, hn
+                end
+                    hc
+                end
+            )
         s += t_weights[q] * hζ
     end
     return Float64(s * inv_norm / (α * sqrt(pi)))

@@ -74,8 +74,10 @@ function run_demo_whistler_1d3v(;
             push!(dE_ki, (d.kinetic_energies[2] - E_ki0) / E0)
             push!(dE_tot, (d.total_energy - E0) / E0)
             if verbose && (s % (5 * sample_every) == 0 || s == n_steps)
-                @printf("step=%6d  t=%8.2f  |B̂z(1)|=%9.3e  ΔE_EB/E0=%10.3e  ΔE/E0=%9.2e\n",
-                        s, sim.t, bz_k1[end], dE_em[end], dE_tot[end])
+                @printf(
+                    "step=%6d  t=%8.2f  |B̂z(1)|=%9.3e  ΔE_EB/E0=%10.3e  ΔE/E0=%9.2e\n",
+                    s, sim.t, bz_k1[end], dE_em[end], dE_tot[end]
+                )
             end
         end
     end
