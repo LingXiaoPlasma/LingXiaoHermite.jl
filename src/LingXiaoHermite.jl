@@ -19,13 +19,12 @@ using JLD2: jldsave, load
 using LinearAlgebra: Diagonal, SymTridiagonal, eigen
 using LingXiaoAMReX: AbstractAMReXGrid, build_amrcore, cache_level_geometries, n_levels,
     ndim_spatial, total_spatial_cells
-using LingXiaoBase: AbstractCallback, AbstractPlasmaSimulation, AbstractPlasmaSpecies,
+using LingXiaoBase: @_cpu_batch, AbstractCallback, AbstractPlasmaSimulation, AbstractPlasmaSpecies,
     AbstractTimedObject, LingXiaoBase, step!
 using LingXiaoBasis: GLLBasis, cell_node_coord, gll_basis, node_index_1d,
     node_index_2d, node_index_3d, spatial_node_weights
 using LingXiaoIO: LingXiaoIO
 using MuladdMacro: @muladd
-using Polyester: @batch
 using PrecompileTools: @compile_workload, @setup_workload
 using Printf: @printf, @sprintf
 using StaticArrays: SMatrix, SVector

@@ -102,7 +102,7 @@ end
     z_hi_nbr = patch.z_hi_nbr
 
     n_cells_tot = nx * ny * nz
-    @batch for cell_id in 1:n_cells_tot
+    @_cpu_batch for cell_id in 1:n_cells_tot
         # Decode 1-based local (ix, jy, kz)
         rem1 = cell_id - 1
         ix = rem1 % nx + 1
