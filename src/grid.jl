@@ -1,5 +1,5 @@
 # ==============================================================================
-# HermiteGrid wrapping AMReX.AmrCore via LingXiaoAMReX for 1D3V, 2D3V, and 3D3V
+# HermiteGrid wrapping AMReX.AmrCore via LingXiaoBaseAMReXExt for 1D3V, 2D3V, and 3D3V
 # ==============================================================================
 
 """
