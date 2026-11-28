@@ -4,7 +4,7 @@
 Multi-dimensional (1D3V / 2D3V / 3D3V) asymmetrically-weighted (AW) Hermite
 velocity-space expansion coupled with a nodal Gauss-Lobatto-Legendre (GLL)
 Discontinuous Galerkin (DG) spatial discretization for the Vlasov-Maxwell
-equations, built on top of `AMReX.jl`, `LingXiaoBase`, `LingXiaoBasis`, and `LingXiaoIO`.
+equations, built on top of `AMReX.jl`, `LingXiaoBase`, and `LingXiaoIO`.
 
 Follows Koshkarov et al. (2020) (*"The multi-dimensional Hermite-discontinuous
 Galerkin method for the Vlasov-Maxwell equations"*) with Koshkarov cubic
@@ -18,10 +18,9 @@ using FastGaussQuadrature: gausshermite
 using JLD2: jldsave, load
 using LinearAlgebra: Diagonal, SymTridiagonal, eigen
 using LingXiaoBase: @_cpu_batch, AbstractAMReXGrid, AbstractCallback, AbstractPlasmaSimulation,
-    AbstractPlasmaSpecies, AbstractTimedObject, LingXiaoBase, ndim_spatial, step!,
-    total_spatial_cells
-using LingXiaoBasis: GLLBasis, cell_node_coord, gll_basis, node_index_1d,
-    node_index_2d, node_index_3d, spatial_node_weights
+    AbstractPlasmaSpecies, AbstractTimedObject, GLLBasis, LingXiaoBase, cell_node_coord,
+    gll_basis, ndim_spatial, node_index_1d, node_index_2d, node_index_3d,
+    spatial_node_weights, step!, total_spatial_cells
 using LingXiaoIO: LingXiaoIO
 using MuladdMacro: @muladd
 using PrecompileTools: @compile_workload, @setup_workload

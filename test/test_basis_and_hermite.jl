@@ -1,15 +1,17 @@
 using Test
 using LinearAlgebra
+using LingXiaoBase: gll_mortar
 using LingXiaoHermite
 
 @testset "GLL Basis & AW Hermite Operators" begin
     @testset "GLL Basis SBP & AMR Identities (P = 1..5)" begin
         for P in 1:5
             b = gll_basis(Val(P), Float64)
+            m = gll_mortar(b)
             @test length(b.ξ) == P
             @test isapprox(sum(b.w), 2.0; atol = 1.0e-14)
             # Conservation of prolongation & restriction: R_L P_L + R_R P_R = I
-            @test isapprox(Matrix(b.R_left * b.P_left + b.R_right * b.P_right), I(P); atol = 1.0e-13)
+            @test isapprox(Matrix(m.R_left * m.P_left + m.R_right * m.P_right), I(P); atol = 1.0e-13)
             if P >= 2
                 # Summation-by-Parts: M D + Dᵀ M = diag(-1, 0, ..., 0, 1)
                 M = Diagonal(Vector(b.w))
