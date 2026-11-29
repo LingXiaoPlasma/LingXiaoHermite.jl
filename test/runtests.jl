@@ -18,6 +18,7 @@ try
         include("test_convergence.jl")
         include("test_whistler.jl")
         include("test_io.jl")
+        include("test_performance.jl")
     end
 finally
     AMReX.amrex_finalize()

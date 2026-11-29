@@ -156,9 +156,10 @@ struct HermiteSpecies{FT <: AbstractFloat} <: AbstractPlasmaSpecies
     lambda_max::SVector{3, FT}
     collisions::AbstractCollisionModel
     coll_rate::Array{FT, 3}
-    # Precomputed √(k/2) and √(2k) tables for inner loops
+    # Precomputed √(k/2), √(2k), and √k tables for inner loops
     sqrt_half::NTuple{3, Vector{FT}}
     sqrt_two::NTuple{3, Vector{FT}}
+    sqrt_idx::Vector{FT}
 end
 
 function HermiteSpecies(
@@ -182,12 +183,14 @@ function HermiteSpecies(
     crates = build_collision_rates(Nv, collisions, FT)
     sh = ntuple(d -> FT[sqrt(0.5 * k) for k in 0:(Nv[d] + 1)], Val(3))
     st = ntuple(d -> FT[sqrt(2.0 * k) for k in 0:(Nv[d] + 1)], Val(3))
+    nmax = max(Nv[1], Nv[2], Nv[3]) + 1
+    sidx = FT[sqrt(Float64(k)) for k in 0:nmax]
 
     return HermiteSpecies{FT}(
         name, FT(q), FT(m), Nv, M, u_sv, α_sv,
         (Axp, Ayp, Azp), (Axn, Ayn, Azn),
         SVector{3, FT}(λx, λy, λz),
-        collisions, crates, sh, st,
+        collisions, crates, sh, st, sidx,
     )
 end
 
@@ -196,40 +199,42 @@ end
 
 function _maxwellian_1d_coeff(ζ::Int, V::Float64, vT::Float64, u::Float64, α::Float64)::Float64
     δ = (V - u) / α
-    r2 = (2.0 * vT^2) / (α^2) - 1.0 # = 0 when α = √2 vT
-    if abs(r2) < 1.0e-14
-        # Exact Koshkarov Eq. (104): (√2 δ)^ζ / √(ζ!) / α
-        val = 1.0 / α
-        for k in 1:ζ
-            val *= (sqrt(2.0) * δ) / sqrt(Float64(k))
-        end
-        return val
+    r2 = (2.0 * vT * vT) / (α * α) - 1.0 # = 0 when α = √2 vT
+    c0 = 1.0 / α
+    ζ == 0 && return c0
+    c1 = sqrt(2.0) * δ * c0
+    ζ == 1 && return c1
+    @inbounds for k in 1:(ζ - 1)
+        cn = sqrt(2.0 / (k + 1)) * δ * c1 + sqrt(k / (k + 1)) * r2 * c0
+        c0 = c1
+        c1 = cn
     end
-    # Exact projection via Gauss-Hermite quadrature of order ≥ ζ + 1
-    # ∫ f_1d(v) ψ^ζ((v-u)/α) dξ = (1 / (α √π)) ∫ exp(-t^2) ψ^ζ(δ + (√2 vT / α) t) dt
-    nq = max(ζ + 4, 16)
-    t_nodes, t_weights = gausshermite(nq)
-    s = 0.0
-    scale = sqrt(2.0) * vT / α
-    inv_norm = 1.0 / sqrt(2.0^ζ * factorial(big(ζ)))
-    for q in 1:nq
-        ξ = δ + scale * t_nodes[q]
-        # Evaluate physicists' Hermite polynomial H_ζ(ξ) via recurrence
-        h0 = 1.0
-        h1 = 2.0 * ξ
-        hζ = ζ == 0 ? h0 : (
-                ζ == 1 ? h1 : begin
-                    hp, hc = h0, h1
-                    for k in 2:ζ
-                        hn = 2.0 * ξ * hc - 2.0 * (k - 1) * hp
-                        hp, hc = hc, hn
-                end
-                    hc
-                end
-            )
-        s += t_weights[q] * hζ
+    return c1
+end
+
+function _fill_maxwellian_1d_coeffs!(
+        out::AbstractVector{Float64},
+        M::Int,
+        V::Float64,
+        vT::Float64,
+        u::Float64,
+        α::Float64,
+    )
+    M >= 1 || return out
+    δ = (V - u) / α
+    r2 = (2.0 * vT * vT) / (α * α) - 1.0
+    c0 = 1.0 / α
+    @inbounds out[1] = c0
+    M == 1 && return out
+    c1 = sqrt(2.0) * δ * c0
+    @inbounds out[2] = c1
+    @inbounds for k in 1:(M - 2)
+        cn = sqrt(2.0 / (k + 1)) * δ * c1 + sqrt(k / (k + 1)) * r2 * c0
+        out[k + 2] = cn
+        c0 = c1
+        c1 = cn
     end
-    return Float64(s * inv_norm / (α * sqrt(pi)))
+    return out
 end
 
 """
@@ -265,25 +270,75 @@ function evaluate_vdf(
         vx::Real, vy::Real, vz::Real,
         sp::HermiteSpecies,
     )::Float64
-    function _eval_psi_vec(M::Int, ξ::Float64)
-        ψ = Vector{Float64}(undef, M)
-        e = exp(-ξ^2) / sqrt(pi)
-        ψ[1] = e
-        M == 1 && return ψ
-        ψ[2] = sqrt(2.0) * ξ * e
-        for k in 2:(M - 1)
-            ψ[k + 1] = sqrt(2.0 / k) * ξ * ψ[k] - sqrt((k - 1) / k) * ψ[k - 1]
-        end
-        return ψ
-    end
+    ξx = (Float64(vx) - Float64(sp.u[1])) / Float64(sp.alpha[1])
+    ξy = (Float64(vy) - Float64(sp.u[2])) / Float64(sp.alpha[2])
+    ξz = (Float64(vz) - Float64(sp.u[3])) / Float64(sp.alpha[3])
+    Mx, My, Mz = sp.M
+    inv_sqrt_pi = inv(sqrt(pi))
+    sqrt2 = sqrt(2.0)
 
-    ψx = _eval_psi_vec(sp.M[1], (Float64(vx) - Float64(sp.u[1])) / Float64(sp.alpha[1]))
-    ψy = _eval_psi_vec(sp.M[2], (Float64(vy) - Float64(sp.u[2])) / Float64(sp.alpha[2]))
-    ψz = _eval_psi_vec(sp.M[3], (Float64(vz) - Float64(sp.u[3])) / Float64(sp.alpha[3]))
+    ψx0 = exp(-ξx * ξx) * inv_sqrt_pi
+    ψy0 = exp(-ξy * ξy) * inv_sqrt_pi
+    ψz0 = exp(-ξz * ξz) * inv_sqrt_pi
 
     val = 0.0
-    @inbounds for p in 1:sp.M[3], m in 1:sp.M[2], n in 1:sp.M[1]
-        val += Float64(C_slice[n, m, p]) * ψx[n] * ψy[m] * ψz[p]
+    ψz_prev = 0.0
+    ψz_curr = ψz0
+    @inbounds for p in 1:Mz
+        ψz = if p == 1
+            ψz0
+        elseif p == 2
+            ψz_curr = sqrt2 * ξz * ψz0
+            ψz_prev = ψz0
+            ψz_curr
+        else
+            k = p - 1
+            ψz_next = sqrt(2.0 / k) * ξz * ψz_curr - sqrt((k - 1) / k) * ψz_prev
+            ψz_prev = ψz_curr
+            ψz_curr = ψz_next
+            ψz_curr
+        end
+
+        s_m = 0.0
+        ψy_prev = 0.0
+        ψy_curr = ψy0
+        for m in 1:My
+            ψy = if m == 1
+                ψy0
+            elseif m == 2
+                ψy_curr = sqrt2 * ξy * ψy0
+                ψy_prev = ψy0
+                ψy_curr
+            else
+                k = m - 1
+                ψy_next = sqrt(2.0 / k) * ξy * ψy_curr - sqrt((k - 1) / k) * ψy_prev
+                ψy_prev = ψy_curr
+                ψy_curr = ψy_next
+                ψy_curr
+            end
+
+            s_n = 0.0
+            ψx_prev = 0.0
+            ψx_curr = ψx0
+            for n in 1:Mx
+                ψx = if n == 1
+                    ψx0
+                elseif n == 2
+                    ψx_curr = sqrt2 * ξx * ψx0
+                    ψx_prev = ψx0
+                    ψx_curr
+                else
+                    k = n - 1
+                    ψx_next = sqrt(2.0 / k) * ξx * ψx_curr - sqrt((k - 1) / k) * ψx_prev
+                    ψx_prev = ψx_curr
+                    ψx_curr = ψx_next
+                    ψx_curr
+                end
+                s_n += Float64(C_slice[n, m, p]) * ψx
+            end
+            s_m += ψy * s_n
+        end
+        val += ψz * s_m
     end
     return val
 end

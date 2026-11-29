@@ -9,7 +9,7 @@ Electromagnetic fields (`Ex, Ey, Ez, Bx, By, Bz`), macroscopic moments
 (`Jx, Jy, Jz, rho`), and RK scratch buffers stored in AMReX `MultiFab`s
 (`ncomp = P^ND`, `nghost = 1` for E/B, `nghost = 0` for J/rho/RHS).
 """
-mutable struct MaxwellFields{ND}
+struct MaxwellFields{ND}
     P::Int
     n_nodes::Int
     Ex::AMReX.JlMultiFabAllocated
@@ -119,6 +119,7 @@ end
 function _fill_single_em_ghost!(
         mf::AMReX.JlMultiFab,
         geom::AMReX.JlGeometry,
+        dom_bounds::NTuple{3, UnitRange{Int}},
         P::Int,
         ::Val{ND},
         is_periodic::NTuple{3, Bool},
@@ -128,8 +129,7 @@ function _fill_single_em_ghost!(
     all_per = is_periodic[1] && (ND < 2 || is_periodic[2]) && (ND < 3 || is_periodic[3])
     all_per && return nothing
 
-    dom = AMReX.domain(geom)
-    drx, dry, drz = AMReX.bounds(dom)
+    drx, dry, drz = dom_bounds
     xlo, xhi = first(drx), last(drx)
     ylo, yhi = first(dry), last(dry)
     zlo, zhi = first(drz), last(drz)
@@ -191,24 +191,25 @@ function fill_em_ghosts!(
         bc_type::Symbol = :outflow,
     ) where {ND}
     geom = AMReX.geometry(grid, 0)
+    dom_bounds = grid.dom_bounds
     per = grid.is_periodic
     P = grid.P
     if bc_type === :perfect_conductor
         # PEC: tangential E odd (-1), normal E even (+1); normal B odd (-1), tangential B even (+1)
-        _fill_single_em_ghost!(fields.Ex, geom, P, Val(ND), per, (1.0, -1.0, -1.0))
-        _fill_single_em_ghost!(fields.Ey, geom, P, Val(ND), per, (-1.0, 1.0, -1.0))
-        _fill_single_em_ghost!(fields.Ez, geom, P, Val(ND), per, (-1.0, -1.0, 1.0))
-        _fill_single_em_ghost!(fields.Bx, geom, P, Val(ND), per, (-1.0, 1.0, 1.0))
-        _fill_single_em_ghost!(fields.By, geom, P, Val(ND), per, (1.0, -1.0, 1.0))
-        _fill_single_em_ghost!(fields.Bz, geom, P, Val(ND), per, (1.0, 1.0, -1.0))
+        _fill_single_em_ghost!(fields.Ex, geom, dom_bounds, P, Val(ND), per, (1.0, -1.0, -1.0))
+        _fill_single_em_ghost!(fields.Ey, geom, dom_bounds, P, Val(ND), per, (-1.0, 1.0, -1.0))
+        _fill_single_em_ghost!(fields.Ez, geom, dom_bounds, P, Val(ND), per, (-1.0, -1.0, 1.0))
+        _fill_single_em_ghost!(fields.Bx, geom, dom_bounds, P, Val(ND), per, (-1.0, 1.0, 1.0))
+        _fill_single_em_ghost!(fields.By, geom, dom_bounds, P, Val(ND), per, (1.0, -1.0, 1.0))
+        _fill_single_em_ghost!(fields.Bz, geom, dom_bounds, P, Val(ND), per, (1.0, 1.0, -1.0))
     else
         ones3 = (1.0, 1.0, 1.0)
-        _fill_single_em_ghost!(fields.Ex, geom, P, Val(ND), per, ones3)
-        _fill_single_em_ghost!(fields.Ey, geom, P, Val(ND), per, ones3)
-        _fill_single_em_ghost!(fields.Ez, geom, P, Val(ND), per, ones3)
-        _fill_single_em_ghost!(fields.Bx, geom, P, Val(ND), per, ones3)
-        _fill_single_em_ghost!(fields.By, geom, P, Val(ND), per, ones3)
-        _fill_single_em_ghost!(fields.Bz, geom, P, Val(ND), per, ones3)
+        _fill_single_em_ghost!(fields.Ex, geom, dom_bounds, P, Val(ND), per, ones3)
+        _fill_single_em_ghost!(fields.Ey, geom, dom_bounds, P, Val(ND), per, ones3)
+        _fill_single_em_ghost!(fields.Ez, geom, dom_bounds, P, Val(ND), per, ones3)
+        _fill_single_em_ghost!(fields.Bx, geom, dom_bounds, P, Val(ND), per, ones3)
+        _fill_single_em_ghost!(fields.By, geom, dom_bounds, P, Val(ND), per, ones3)
+        _fill_single_em_ghost!(fields.Bz, geom, dom_bounds, P, Val(ND), per, ones3)
     end
     return nothing
 end

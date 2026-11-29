@@ -75,6 +75,37 @@ using LingXiaoHermite
         f_num = evaluate_vdf(C, vx, vy, vz, sp)
         f_exact = dens * prod(d -> exp(-(([vx, vy, vz][d] - V[d])^2) / (2 * vT[d]^2)) / (sqrt(2π) * vT[d]), 1:3)
         @test isapprox(f_num, f_exact; rtol = 1.0e-6)
+
+        # Mismatched thermal widths (r2 != 0): vT > alpha/sqrt(2) and vT < alpha/sqrt(2)
+        # within the AW Hermite convergence condition vT < alpha
+        vT_mis = (0.20, 0.11, 0.23)
+        C_mis = zeros(19, 19, 19)
+        for p in 0:18, m in 0:18, n in 0:18
+            C_mis[n + 1, m + 1, p + 1] = maxwellian_hermite_coeff(n, m, p, dens, V, vT_mis, sp.u, sp.alpha)
+        end
+        @test isapprox(αvol * C_mis[1, 1, 1], dens; rtol = 1.0e-13)
+        @test isapprox(αvol * (u[1] * C_mis[1, 1, 1] + α[1] / sqrt(2.0) * C_mis[2, 1, 1]), dens * V[1]; rtol = 1.0e-13)
+        @test isapprox(αvol * (u[2] * C_mis[1, 1, 1] + α[2] / sqrt(2.0) * C_mis[1, 2, 1]), dens * V[2]; rtol = 1.0e-13)
+        @test isapprox(αvol * (u[3] * C_mis[1, 1, 1] + α[3] / sqrt(2.0) * C_mis[1, 1, 2]), dens * V[3]; rtol = 1.0e-13)
+        # Second moments <v_d^2> = V_d^2 + vT_d^2
+        v2x_num = αvol * ((u[1]^2 + 0.5 * α[1]^2) * C_mis[1, 1, 1] + sqrt(2.0) * u[1] * α[1] * C_mis[2, 1, 1] + (α[1]^2 / sqrt(2.0)) * C_mis[3, 1, 1])
+        v2y_num = αvol * ((u[2]^2 + 0.5 * α[2]^2) * C_mis[1, 1, 1] + sqrt(2.0) * u[2] * α[2] * C_mis[1, 2, 1] + (α[2]^2 / sqrt(2.0)) * C_mis[1, 3, 1])
+        v2z_num = αvol * ((u[3]^2 + 0.5 * α[3]^2) * C_mis[1, 1, 1] + sqrt(2.0) * u[3] * α[3] * C_mis[1, 1, 2] + (α[3]^2 / sqrt(2.0)) * C_mis[1, 1, 3])
+        @test isapprox(v2x_num, dens * (V[1]^2 + vT_mis[1]^2); rtol = 1.0e-12)
+        @test isapprox(v2y_num, dens * (V[2]^2 + vT_mis[2]^2); rtol = 1.0e-12)
+        @test isapprox(v2z_num, dens * (V[3]^2 + vT_mis[3]^2); rtol = 1.0e-12)
+
+        sp_mis = HermiteSpecies(:e; q = -1.0, m = 1.0, Nv = (18, 18, 18), u = u, alpha = α)
+        f_mis_num = @inferred evaluate_vdf(C_mis, vx, vy, vz, sp_mis)
+        f_mis_exact = dens * prod(d -> exp(-(([vx, vy, vz][d] - V[d])^2) / (2 * vT_mis[d]^2)) / (sqrt(2π) * vT_mis[d]), 1:3)
+        @test isapprox(f_mis_num, f_mis_exact; rtol = 1.0e-3)
+
+        _alloc_vdf(C_s, sp_s) = @allocated evaluate_vdf(C_s, 0.15, -0.03, 0.1, sp_s)
+        _alloc_maxw(sp_s) = @allocated maxwellian_hermite_coeff(5, 4, 3, 1.7, (0.12, -0.05, 0.08), (0.30, 0.09, 0.20), sp_s.u, sp_s.alpha)
+        _alloc_vdf(C, sp); _alloc_maxw(sp)
+        @test _alloc_vdf(C, sp) == 0
+        @test _alloc_maxw(sp) == 0
+        @inferred maxwellian_hermite_coeff(5, 4, 3, 1.7, (0.12, -0.05, 0.08), (0.30, 0.09, 0.20), sp.u, sp.alpha)
     end
 
     @testset "Collision Models Preserve Low Modes (n,m,p <= 2)" begin

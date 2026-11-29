@@ -14,7 +14,6 @@ artificial collisions and optional Viriato-style hypercollisions
 module LingXiaoHermite
 
 using AMReX: AMReX, build_amrcore, cache_level_geometries, n_levels
-using FastGaussQuadrature: gausshermite
 using JLD2: jldsave, load
 using LinearAlgebra: Diagonal, SymTridiagonal, eigen
 using LingXiaoBase: @_cpu_batch, AbstractAMReXGrid, AbstractCallback, AbstractPlasmaSimulation,
@@ -58,5 +57,19 @@ export HermiteSimulation, step!, run_simulation!, init_fields!,
     reverse_time_state!
 
 include("precompile.jl")
+
+function __init__()
+    if !haskey(ENV, "OMP_NUM_THREADS")
+        ENV["OMP_NUM_THREADS"] = "1"
+        for lib in Base.Libc.Libdl.dllist()
+            if occursin("libgomp", lib) || occursin("libomp", lib)
+                h = Base.Libc.Libdl.dlopen(lib)
+                sym = Base.Libc.Libdl.dlsym(h, :omp_set_num_threads; throw_error = false)
+                sym !== nothing && ccall(sym, Cvoid, (Cint,), 1)
+            end
+        end
+    end
+    return nothing
+end
 
 end # module LingXiaoHermite

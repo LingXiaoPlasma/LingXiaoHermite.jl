@@ -21,6 +21,16 @@ struct SimulationDiagnostics
     gauss_err_l2::Float64
 end
 
+mutable struct _DiagEMAcc
+    ee::Float64
+    me::Float64
+    pemx::Float64
+    pemy::Float64
+    pemz::Float64
+    divB2::Float64
+    gauss2::Float64
+end
+
 """
     compute_diagnostics(sim) -> SimulationDiagnostics
 
@@ -92,9 +102,7 @@ function compute_diagnostics(sim)::SimulationDiagnostics
     # Ensure rho is up to date for Gauss's law diagnostic
     compute_moments!(sim.fields, sim.species_states, grid)
 
-    loc_ee = 0.0; loc_me = 0.0
-    loc_pemx = 0.0; loc_pemy = 0.0; loc_pemz = 0.0
-    loc_divB2 = 0.0; loc_gauss2 = 0.0
+    acc = _DiagEMAcc(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
     D = sim.basis_f64.D
 
     AMReX.each_fab(sim.fields.Ex) do mfi, vbx, ex
@@ -106,16 +114,20 @@ function compute_diagnostics(sim)::SimulationDiagnostics
         rho = AMReX.array4(sim.fields.rho, mfi)
         rx, ry, rz = AMReX.bounds(vbx)
 
+        f_ee = 0.0; f_me = 0.0
+        f_pemx = 0.0; f_pemy = 0.0; f_pemz = 0.0
+        f_divB2 = 0.0; f_gauss2 = 0.0
+
         @inbounds for k in rz, j in ry, i in rx
             for s in 1:nn
                 wt = w_sp[s] * vol_x
                 Exv, Eyv, Ezv = ex[i, j, k, s], ey[i, j, k, s], ez[i, j, k, s]
                 Bxv, Byv, Bzv = bx[i, j, k, s], by[i, j, k, s], bz[i, j, k, s]
-                loc_ee += 0.5 * inv_Ω2 * wt * (Exv^2 + Eyv^2 + Ezv^2)
-                loc_me += 0.5 * inv_Ω2 * wt * (Bxv^2 + Byv^2 + Bzv^2)
-                loc_pemx += inv_Ω2 * wt * (Eyv * Bzv - Ezv * Byv)
-                loc_pemy += inv_Ω2 * wt * (Ezv * Bxv - Exv * Bzv)
-                loc_pemz += inv_Ω2 * wt * (Exv * Byv - Eyv * Bxv)
+                f_ee += 0.5 * inv_Ω2 * wt * (Exv^2 + Eyv^2 + Ezv^2)
+                f_me += 0.5 * inv_Ω2 * wt * (Bxv^2 + Byv^2 + Bzv^2)
+                f_pemx += inv_Ω2 * wt * (Eyv * Bzv - Ezv * Byv)
+                f_pemy += inv_Ω2 * wt * (Ezv * Bxv - Exv * Bzv)
+                f_pemz += inv_Ω2 * wt * (Exv * Byv - Eyv * Bxv)
             end
 
             # Local element-interior divergence diagnostics (for P >= 2)
@@ -130,8 +142,8 @@ function compute_diagnostics(sim)::SimulationDiagnostics
                             dEx += dg * ex[i, j, k, g]
                             dBx += dg * bx[i, j, k, g]
                         end
-                        loc_divB2 += wt * dBx^2
-                        loc_gauss2 += wt * (dEx - Ω * rho[i, j, k, s])^2
+                        f_divB2 += wt * dBx^2
+                        f_gauss2 += wt * (dEx - Ω * rho[i, j, k, s])^2
                     elseif ND == 2
                         ax = (s - 1) % P + 1
                         ay = (s - 1) ÷ P + 1
@@ -144,8 +156,8 @@ function compute_diagnostics(sim)::SimulationDiagnostics
                             divE += dgx * ex[i, j, k, sgx] + dgy * ey[i, j, k, sgy]
                             divB += dgx * bx[i, j, k, sgx] + dgy * by[i, j, k, sgy]
                         end
-                        loc_divB2 += wt * divB^2
-                        loc_gauss2 += wt * (divE - Ω * rho[i, j, k, s])^2
+                        f_divB2 += wt * divB^2
+                        f_gauss2 += wt * (divE - Ω * rho[i, j, k, s])^2
                     else
                         ax = (s - 1) % P + 1
                         rem = (s - 1) ÷ P
@@ -163,16 +175,24 @@ function compute_diagnostics(sim)::SimulationDiagnostics
                                 dgy * by[i, j, k, node_index_3d(ax, g, az, P)] +
                                 dgz * bz[i, j, k, node_index_3d(ax, ay, g, P)]
                         end
-                        loc_divB2 += wt * divB^2
-                        loc_gauss2 += wt * (divE - Ω * rho[i, j, k, s])^2
+                        f_divB2 += wt * divB^2
+                        f_gauss2 += wt * (divE - Ω * rho[i, j, k, s])^2
                     end
                 end
             end
         end
+
+        acc.ee += f_ee
+        acc.me += f_me
+        acc.pemx += f_pemx
+        acc.pemy += f_pemy
+        acc.pemz += f_pemz
+        acc.divB2 += f_divB2
+        acc.gauss2 += f_gauss2
     end
 
-    ee = Float64(AMReX.parallel_reduce_sum_real(loc_ee))
-    me = Float64(AMReX.parallel_reduce_sum_real(loc_me))
+    ee = Float64(AMReX.parallel_reduce_sum_real(acc.ee))
+    me = Float64(AMReX.parallel_reduce_sum_real(acc.me))
     tot_e = ee + me + sum(kin_es)
 
     return SimulationDiagnostics(
@@ -184,13 +204,13 @@ function compute_diagnostics(sim)::SimulationDiagnostics
             Float64(AMReX.parallel_reduce_sum_real(loc_pz)),
         ),
         (
-            Float64(AMReX.parallel_reduce_sum_real(loc_pemx)),
-            Float64(AMReX.parallel_reduce_sum_real(loc_pemy)),
-            Float64(AMReX.parallel_reduce_sum_real(loc_pemz)),
+            Float64(AMReX.parallel_reduce_sum_real(acc.pemx)),
+            Float64(AMReX.parallel_reduce_sum_real(acc.pemy)),
+            Float64(AMReX.parallel_reduce_sum_real(acc.pemz)),
         ),
         kin_es, ee, me, tot_e,
-        sqrt(Float64(AMReX.parallel_reduce_sum_real(loc_divB2))),
-        sqrt(Float64(AMReX.parallel_reduce_sum_real(loc_gauss2))),
+        sqrt(Float64(AMReX.parallel_reduce_sum_real(acc.divB2))),
+        sqrt(Float64(AMReX.parallel_reduce_sum_real(acc.gauss2))),
     )
 end
 
@@ -406,10 +426,11 @@ end
 # ------------------------------------------------------------------------------
 
 "Print periodic diagnostic summaries (`t, dt, E_tot, E_EM, E_kin, divB`) every `interval` steps."
-struct SummaryCallback <: AbstractCallback
+struct SummaryCallback{IOType <: IO} <: AbstractCallback
     interval::Int
-    io::IO
-    SummaryCallback(interval::Int = 50; io::IO = stdout) = new(interval, io)
+    io::IOType
+    SummaryCallback(interval::Int = 50; io::IOType = stdout) where {IOType <: IO} =
+        new{IOType}(interval, io)
 end
 
 function (cb::SummaryCallback)(sim; force::Bool = false)

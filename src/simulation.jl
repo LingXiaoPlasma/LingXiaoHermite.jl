@@ -10,11 +10,11 @@ Top-level simulation container for `LingXiaoHermite`, bundling the AMReX-backed
 time-stepping parameters, and `TimerOutput`.
 """
 mutable struct HermiteSimulation{ND, FT <: AbstractFloat, P, M, M64} <: AbstractPlasmaSimulation
-    grid::HermiteGrid{ND}
-    basis::GLLBasis{P, FT, M}
-    basis_f64::GLLBasis{P, Float64, M64}
-    fields::MaxwellFields{ND}
-    species_states::Vector{SpeciesState{ND, FT}}
+    const grid::HermiteGrid{ND}
+    const basis::GLLBasis{P, FT, M}
+    const basis_f64::GLLBasis{P, Float64, M64}
+    const fields::MaxwellFields{ND}
+    const species_states::Vector{SpeciesState{ND, FT}}
     t::Float64
     step::Int
     dt::Float64
@@ -26,8 +26,8 @@ mutable struct HermiteSimulation{ND, FT <: AbstractFloat, P, M, M64} <: Abstract
     adaptive_dt::Bool
     rtol::Float64
     atol::Float64
-    rk_cache::RKStageCache{FT}
-    timer::TimerOutput
+    const rk_cache::RKStageCache{FT}
+    const timer::TimerOutput
 end
 
 function HermiteSimulation(;
@@ -119,7 +119,7 @@ function run_simulation!(
         sim::HermiteSimulation,
         t_end::Real;
         dt::Union{Nothing, Real} = nothing,
-        callbacks::AbstractVector{<:AbstractCallback} = AbstractCallback[],
+        callbacks::Union{Tuple, AbstractVector{<:AbstractCallback}} = (),
         max_steps::Int = typemax(Int),
     )
     t_target = Float64(t_end)
@@ -174,6 +174,24 @@ function _node_xyz(grid::HermiteGrid{ND}, ξ::SVector{P, Float64}, dx::NTuple{3,
     end
 end
 
+function _init_single_field!(
+        mf::AMReX.JlMultiFab,
+        fn::F,
+        grid::HermiteGrid{ND},
+        ξ::SVector{P, Float64},
+        dx::NTuple{3, Float64},
+    ) where {F, ND, P}
+    nn = P^ND
+    AMReX.each_fab(mf) do _, vbx, arr
+        rx, ry, rz = AMReX.bounds(vbx)
+        @inbounds for k in rz, j in ry, i in rx, s in 1:nn
+            x, y, z = _node_xyz(grid, ξ, dx, i, j, k, s)
+            arr[i, j, k, s] = _eval_spatial(fn, x, y, z)
+        end
+    end
+    return nothing
+end
+
 """
     init_fields!(sim; Ex=0, Ey=0, Ez=0, Bx=0, By=0, Bz=0)
 
@@ -187,22 +205,61 @@ function init_fields!(
     grid = sim.grid
     dx = AMReX.cell_sizes(grid, 0)
     ξ = sim.basis_f64.ξ
+    _init_single_field!(sim.fields.Ex, Ex, grid, ξ, dx)
+    _init_single_field!(sim.fields.Ey, Ey, grid, ξ, dx)
+    _init_single_field!(sim.fields.Ez, Ez, grid, ξ, dx)
+    _init_single_field!(sim.fields.Bx, Bx, grid, ξ, dx)
+    _init_single_field!(sim.fields.By, By, grid, ξ, dx)
+    _init_single_field!(sim.fields.Bz, Bz, grid, ξ, dx)
+    fill_em_ghosts!(sim.fields, grid; bc_type = sim.bc_type)
+    return sim
+end
+
+function _init_maxwellian_patch!(
+        C::Array{FT, 7},
+        cx::Vector{Float64},
+        cy::Vector{Float64},
+        cz::Vector{Float64},
+        grid::HermiteGrid{ND},
+        ξ::SVector{P, Float64},
+        dx::NTuple{3, Float64},
+        rx::UnitRange{Int},
+        ry::UnitRange{Int},
+        rz::UnitRange{Int},
+        sp::HermiteSpecies{FT},
+        dens_f::FD,
+        vx_f::FVX,
+        vy_f::FVY,
+        vz_f::FVZ,
+        vtx_f::FTX,
+        vty_f::FTY,
+        vtz_f::FTZ,
+    ) where {ND, FT <: AbstractFloat, P, FD, FVX, FVY, FVZ, FTX, FTY, FTZ}
+    Mx, My, Mz = sp.M
     nn = P^ND
-    pairs = (
-        (sim.fields.Ex, Ex), (sim.fields.Ey, Ey), (sim.fields.Ez, Ez),
-        (sim.fields.Bx, Bx), (sim.fields.By, By), (sim.fields.Bz, Bz),
-    )
-    for (mf, fn) in pairs
-        AMReX.each_fab(mf) do _, vbx, arr
-            rx, ry, rz = AMReX.bounds(vbx)
-            @inbounds for k in rz, j in ry, i in rx, s in 1:nn
-                x, y, z = _node_xyz(grid, ξ, dx, i, j, k, s)
-                arr[i, j, k, s] = _eval_spatial(fn, x, y, z)
+    nx, ny, nz = length(rx), length(ry), length(rz)
+    ux, uy, uz = Float64(sp.u[1]), Float64(sp.u[2]), Float64(sp.u[3])
+    αx, αy, αz = Float64(sp.alpha[1]), Float64(sp.alpha[2]), Float64(sp.alpha[3])
+
+    @inbounds for kz in 1:nz, jy in 1:ny, ix in 1:nx
+        ig = first(rx) + ix - 1
+        jg = first(ry) + jy - 1
+        kg = first(rz) + kz - 1
+        for s in 1:nn
+            x, y, z = _node_xyz(grid, ξ, dx, ig, jg, kg, s)
+            dens = _eval_spatial(dens_f, x, y, z)
+            _fill_maxwellian_1d_coeffs!(cx, Mx, _eval_spatial(vx_f, x, y, z), _eval_spatial(vtx_f, x, y, z), ux, αx)
+            _fill_maxwellian_1d_coeffs!(cy, My, _eval_spatial(vy_f, x, y, z), _eval_spatial(vty_f, x, y, z), uy, αy)
+            _fill_maxwellian_1d_coeffs!(cz, Mz, _eval_spatial(vz_f, x, y, z), _eval_spatial(vtz_f, x, y, z), uz, αz)
+            for p in 1:Mz, m in 1:My
+                d_cp_cm = dens * cz[p] * cy[m]
+                for n in 1:Mx
+                    C[n, m, p, s, ix, jy, kz] = FT(d_cp_cm * cx[n])
+                end
             end
         end
     end
-    fill_em_ghosts!(sim.fields, grid; bc_type = sim.bc_type)
-    return sim
+    return nothing
 end
 
 """
@@ -222,34 +279,21 @@ function init_maxwellian!(
     grid = sim.grid
     dx = AMReX.cell_sizes(grid, 0)
     ξ = sim.basis_f64.ξ
-    nn = P^ND
     st = sim.species_states[species_idx]
     sp = st.species
     Mx, My, Mz = sp.M
+    cx = Vector{Float64}(undef, Mx)
+    cy = Vector{Float64}(undef, My)
+    cz = Vector{Float64}(undef, Mz)
     vTx_f = vTx === nothing ? Float64(sp.alpha[1]) / sqrt(2.0) : vTx
     vTy_f = vTy === nothing ? Float64(sp.alpha[2]) / sqrt(2.0) : vTy
     vTz_f = vTz === nothing ? Float64(sp.alpha[3]) / sqrt(2.0) : vTz
 
     for patch in st.patches
-        C = patch.C
-        rx, ry, rz = patch.rx, patch.ry, patch.rz
-        nx, ny, nz = length(rx), length(ry), length(rz)
-        @inbounds for kz in 1:nz, jy in 1:ny, ix in 1:nx
-            ig = first(rx) + ix - 1
-            jg = first(ry) + jy - 1
-            kg = first(rz) + kz - 1
-            for s in 1:nn
-                x, y, z = _node_xyz(grid, ξ, dx, ig, jg, kg, s)
-                dens = _eval_spatial(density, x, y, z)
-                V = (_eval_spatial(Vx, x, y, z), _eval_spatial(Vy, x, y, z), _eval_spatial(Vz, x, y, z))
-                vT = (_eval_spatial(vTx_f, x, y, z), _eval_spatial(vTy_f, x, y, z), _eval_spatial(vTz_f, x, y, z))
-                for p in 1:Mz, m in 1:My, n in 1:Mx
-                    C[n, m, p, s, ix, jy, kz] = FT(
-                        maxwellian_hermite_coeff(n - 1, m - 1, p - 1, dens, V, vT, sp.u, sp.alpha),
-                    )
-                end
-            end
-        end
+        _init_maxwellian_patch!(
+            patch.C, cx, cy, cz, grid, ξ, dx, patch.rx, patch.ry, patch.rz, sp,
+            density, Vx, Vy, Vz, vTx_f, vTy_f, vTz_f,
+        )
     end
     return sim
 end

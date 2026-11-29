@@ -53,29 +53,53 @@ function _save_base_state!(sim)
     return nothing
 end
 
+@muladd @inline function _combine_em_fab!(
+        u, u0, r,
+        rx::UnitRange{Int}, ry::UnitRange{Int}, rz::UnitRange{Int},
+        nn::Int, a::Float64, b::Float64, c_dt::Float64,
+    )
+    @inbounds for s in 1:nn, k in rz, j in ry, i in rx
+        u[i, j, k, s] = a * u0[i, j, k, s] + b * u[i, j, k, s] + c_dt * r[i, j, k, s]
+    end
+    return nothing
+end
+
+function _combine_species_stage!(
+        C::Array{FT, 7}, C0::Array{FT, 7}, R::Array{FT, 7},
+        af::FT, bf::FT, cf::FT,
+    ) where {FT}
+    n = length(C)
+    if n >= 4096
+        @_cpu_batch for idx in 1:n
+            C[idx] = muladd(cf, R[idx], muladd(bf, C[idx], af * C0[idx]))
+        end
+    else
+        @inbounds @simd for idx in 1:n
+            C[idx] = muladd(cf, R[idx], muladd(bf, C[idx], af * C0[idx]))
+        end
+    end
+    return nothing
+end
+
 # U = a * U0 + b * U + c * dt * RHS
 function _stage_combine!(sim, a::Float64, b::Float64, c_dt::Float64)
     em = _em_tuple(sim.fields)
     em0 = _em0_tuple(sim.fields)
     rhs = _em_rhs_tuple(sim.fields)
-    for comp in 1:6
-        AMReX.each_fab(em[comp]) do mfi, vbx, u_arr
-            u0_arr = AMReX.array4(em0[comp], mfi)
-            r_arr = AMReX.array4(rhs[comp], mfi)
-            rx, ry, rz = AMReX.bounds(vbx)
-            nn = sim.fields.n_nodes
-            @inbounds for s in 1:nn, k in rz, j in ry, i in rx
-                u_arr[i, j, k, s] = a * u0_arr[i, j, k, s] + b * u_arr[i, j, k, s] + c_dt * r_arr[i, j, k, s]
-            end
-        end
+    nn = sim.fields.n_nodes
+    AMReX.each_fab(em[1]) do mfi, vbx, ex
+        rx, ry, rz = AMReX.bounds(vbx)
+        _combine_em_fab!(ex, AMReX.array4(em0[1], mfi), AMReX.array4(rhs[1], mfi), rx, ry, rz, nn, a, b, c_dt)
+        _combine_em_fab!(AMReX.array4(em[2], mfi), AMReX.array4(em0[2], mfi), AMReX.array4(rhs[2], mfi), rx, ry, rz, nn, a, b, c_dt)
+        _combine_em_fab!(AMReX.array4(em[3], mfi), AMReX.array4(em0[3], mfi), AMReX.array4(rhs[3], mfi), rx, ry, rz, nn, a, b, c_dt)
+        _combine_em_fab!(AMReX.array4(em[4], mfi), AMReX.array4(em0[4], mfi), AMReX.array4(rhs[4], mfi), rx, ry, rz, nn, a, b, c_dt)
+        _combine_em_fab!(AMReX.array4(em[5], mfi), AMReX.array4(em0[5], mfi), AMReX.array4(rhs[5], mfi), rx, ry, rz, nn, a, b, c_dt)
+        _combine_em_fab!(AMReX.array4(em[6], mfi), AMReX.array4(em0[6], mfi), AMReX.array4(rhs[6], mfi), rx, ry, rz, nn, a, b, c_dt)
     end
     for st in sim.species_states, patch in st.patches
-        C, C0, R = patch.C, patch.C0, patch.rhs
+        C = patch.C
         FT = eltype(C)
-        af, bf, cf = FT(a), FT(b), FT(c_dt)
-        @inbounds @simd for idx in eachindex(C)
-            C[idx] = af * C0[idx] + bf * C[idx] + cf * R[idx]
-        end
+        _combine_species_stage!(C, patch.C0, patch.rhs, FT(a), FT(b), FT(c_dt))
     end
     return nothing
 end
@@ -84,10 +108,11 @@ end
 struct RKStageCache{FT <: AbstractFloat}
     k_em::Vector{NTuple{6, AMReX.JlMultiFabAllocated}}
     k_sp::Vector{Vector{Vector{Array{FT, 7}}}}
+    err_buf::Vector{Float64}
 end
 
 RKStageCache{FT}() where {FT <: AbstractFloat} =
-    RKStageCache{FT}(NTuple{6, AMReX.JlMultiFabAllocated}[], Vector{Vector{Array{FT, 7}}}[])
+    RKStageCache{FT}(NTuple{6, AMReX.JlMultiFabAllocated}[], Vector{Vector{Array{FT, 7}}}[], zeros(Float64, 2))
 
 # Clone a 6-tuple of MultiFabs and per-species arrays for multi-stage RK methods
 function _alloc_em_stage(grid::HermiteGrid, nn::Int)
@@ -119,41 +144,66 @@ function _copy_rhs_to_stage!(k_em, k_sp, sim)
     return nothing
 end
 
+@inline _accum_em_stages(acc::Float64, k_arrs::Tuple{}, ws::Tuple{}, i::Int, j::Int, k::Int, s::Int) = acc
+@inline function _accum_em_stages(acc::Float64, k_arrs::Tuple, ws::Tuple, i::Int, j::Int, k::Int, s::Int)
+    @inbounds acc2 = muladd(ws[1], k_arrs[1][i, j, k, s], acc)
+    return _accum_em_stages(acc2, Base.tail(k_arrs), Base.tail(ws), i, j, k, s)
+end
+
+@inline function _set_em_fab!(
+        u, u0, k_arrs::NTuple{M, Any}, ws::NTuple{M, Float64},
+        rx::UnitRange{Int}, ry::UnitRange{Int}, rz::UnitRange{Int}, nn::Int,
+    ) where {M}
+    @inbounds for s in 1:nn, k in rz, j in ry, i in rx
+        u[i, j, k, s] = _accum_em_stages(u0[i, j, k, s], k_arrs, ws, i, j, k, s)
+    end
+    return nothing
+end
+
+@inline _accum_sp_stages(acc::FT, ks::Tuple{}, ws::Tuple{}, idx::Int) where {FT} = acc
+@inline function _accum_sp_stages(acc::FT, ks::Tuple, ws::Tuple, idx::Int) where {FT}
+    @inbounds acc2 = muladd(ws[1], ks[1][idx], acc)
+    return _accum_sp_stages(acc2, Base.tail(ks), Base.tail(ws), idx)
+end
+
+function _set_species_from_stages!(
+        C::Array{FT, 7}, C0::Array{FT, 7},
+        ks::NTuple{M, Array{FT, 7}}, ws::NTuple{M, FT},
+    ) where {M, FT}
+    n = length(C)
+    if n >= 4096
+        @_cpu_batch for idx in 1:n
+            C[idx] = _accum_sp_stages(C0[idx], ks, ws, idx)
+        end
+    else
+        @inbounds @simd for idx in 1:n
+            C[idx] = _accum_sp_stages(C0[idx], ks, ws, idx)
+        end
+    end
+    return nothing
+end
+
 # Set U = U0 + sum_m (w_m * dt) * k_m
 function _set_from_stages!(sim, dt::Float64, weights::NTuple{M, Float64}, k_em_list, k_sp_list) where {M}
     em = _em_tuple(sim.fields)
     em0 = _em0_tuple(sim.fields)
     nn = sim.fields.n_nodes
-    for c in 1:6
-        AMReX.each_fab(em[c]) do mfi, vbx, u_arr
-            u0_arr = AMReX.array4(em0[c], mfi)
-            k_arrs = ntuple(m -> AMReX.array4(k_em_list[m][c], mfi), Val(M))
-            rx, ry, rz = AMReX.bounds(vbx)
-            @inbounds for s in 1:nn, k in rz, j in ry, i in rx
-                acc = u0_arr[i, j, k, s]
-                for m in 1:M
-                    w = weights[m]
-                    if w != 0.0
-                        acc += (w * dt) * k_arrs[m][i, j, k, s]
-                    end
-                end
-                u_arr[i, j, k, s] = acc
-            end
-        end
+    ws_f64 = ntuple(m -> weights[m] * dt, Val(M))
+    AMReX.each_fab(em[1]) do mfi, vbx, ex
+        rx, ry, rz = AMReX.bounds(vbx)
+        _set_em_fab!(ex, AMReX.array4(em0[1], mfi), ntuple(m -> AMReX.array4(k_em_list[m][1], mfi), Val(M)), ws_f64, rx, ry, rz, nn)
+        _set_em_fab!(AMReX.array4(em[2], mfi), AMReX.array4(em0[2], mfi), ntuple(m -> AMReX.array4(k_em_list[m][2], mfi), Val(M)), ws_f64, rx, ry, rz, nn)
+        _set_em_fab!(AMReX.array4(em[3], mfi), AMReX.array4(em0[3], mfi), ntuple(m -> AMReX.array4(k_em_list[m][3], mfi), Val(M)), ws_f64, rx, ry, rz, nn)
+        _set_em_fab!(AMReX.array4(em[4], mfi), AMReX.array4(em0[4], mfi), ntuple(m -> AMReX.array4(k_em_list[m][4], mfi), Val(M)), ws_f64, rx, ry, rz, nn)
+        _set_em_fab!(AMReX.array4(em[5], mfi), AMReX.array4(em0[5], mfi), ntuple(m -> AMReX.array4(k_em_list[m][5], mfi), Val(M)), ws_f64, rx, ry, rz, nn)
+        _set_em_fab!(AMReX.array4(em[6], mfi), AMReX.array4(em0[6], mfi), ntuple(m -> AMReX.array4(k_em_list[m][6], mfi), Val(M)), ws_f64, rx, ry, rz, nn)
     end
     for (s, st) in enumerate(sim.species_states), (p, patch) in enumerate(st.patches)
-        C, C0 = patch.C, patch.C0
+        C = patch.C
         FT = eltype(C)
-        @inbounds for idx in eachindex(C)
-            acc = C0[idx]
-            for m in 1:M
-                w = weights[m]
-                if w != 0.0
-                    acc += FT(w * dt) * k_sp_list[m][s][p][idx]
-                end
-            end
-            C[idx] = acc
-        end
+        ks = ntuple(m -> k_sp_list[m][s][p], Val(M))
+        ws = ntuple(m -> FT(ws_f64[m]), Val(M))
+        _set_species_from_stages!(C, patch.C0, ks, ws)
     end
     return nothing
 end
@@ -191,6 +241,22 @@ Advance `sim` using the 3rd-order Bogacki-Shampine RK3(2) integrator
 (Koshkarov et al. 2020, Sec. 6). When `adaptive = true`, uses the embedded
 2nd-order estimate to reject/accept and return the recommended next time step.
 """
+@inline function _em_fab_err_norm(
+        u, u0, a1, a2, a3, a4,
+        rx::UnitRange{Int}, ry::UnitRange{Int}, rz::UnitRange{Int},
+        nn::Int, dt_try::Float64, rtol::Float64, atol::Float64,
+        e1::Float64, e2::Float64, e3::Float64, e4::Float64,
+    )::Float64
+    s_err2 = 0.0
+    @inbounds for s in 1:nn, k in rz, j in ry, i in rx
+        err = dt_try * (e1 * a1[i, j, k, s] + e2 * a2[i, j, k, s] + e3 * a3[i, j, k, s] + e4 * a4[i, j, k, s])
+        sc = atol + rtol * max(abs(u0[i, j, k, s]), abs(u[i, j, k, s]))
+        r = err / sc
+        s_err2 += r * r
+    end
+    return s_err2
+end
+
 @noinline function _bs32_adaptive_error_norm(
         sim,
         dt_try::Float64,
@@ -205,42 +271,65 @@ Advance `sim` using the 3rd-order Bogacki-Shampine RK3(2) integrator
     em0 = _em0_tuple(sim.fields)
     nn = sim.fields.n_nodes
 
-    loc_err2_ref = Ref(0.0)
-    loc_n_ref = Ref(0.0)
+    err_buf = sim.rk_cache.err_buf
+    err_buf[1] = 0.0
+    err_buf[2] = 0.0
     e1, e2, e3, e4 = -5.0 / 72.0, 1.0 / 12.0, 1.0 / 9.0, -1.0 / 8.0
-    for c in 1:6
-        AMReX.each_fab(em[c]) do mfi, vbx, u_arr
-            u0_arr = AMReX.array4(em0[c], mfi)
-            a1 = AMReX.array4(k1_em[c], mfi)
-            a2 = AMReX.array4(k2_em[c], mfi)
-            a3 = AMReX.array4(k3_em[c], mfi)
-            a4 = AMReX.array4(rhs_em[c], mfi)
-            rx, ry, rz = AMReX.bounds(vbx)
-            s_err2 = 0.0
-            s_n = 0.0
-            @inbounds for s in 1:nn, k in rz, j in ry, i in rx
-                err = dt_try * (e1 * a1[i, j, k, s] + e2 * a2[i, j, k, s] + e3 * a3[i, j, k, s] + e4 * a4[i, j, k, s])
-                sc = atol + rtol * max(abs(u0_arr[i, j, k, s]), abs(u_arr[i, j, k, s]))
-                r = err / sc
-                s_err2 += r * r
-                s_n += 1.0
-            end
-            loc_err2_ref[] += s_err2
-            loc_n_ref[] += s_n
-        end
+    AMReX.each_fab(em[1]) do mfi, vbx, ex
+        rx, ry, rz = AMReX.bounds(vbx)
+        s_err2 = _em_fab_err_norm(
+            ex, AMReX.array4(em0[1], mfi),
+            AMReX.array4(k1_em[1], mfi), AMReX.array4(k2_em[1], mfi),
+            AMReX.array4(k3_em[1], mfi), AMReX.array4(rhs_em[1], mfi),
+            rx, ry, rz, nn, dt_try, rtol, atol, e1, e2, e3, e4,
+        )
+        s_err2 += _em_fab_err_norm(
+            AMReX.array4(em[2], mfi), AMReX.array4(em0[2], mfi),
+            AMReX.array4(k1_em[2], mfi), AMReX.array4(k2_em[2], mfi),
+            AMReX.array4(k3_em[2], mfi), AMReX.array4(rhs_em[2], mfi),
+            rx, ry, rz, nn, dt_try, rtol, atol, e1, e2, e3, e4,
+        )
+        s_err2 += _em_fab_err_norm(
+            AMReX.array4(em[3], mfi), AMReX.array4(em0[3], mfi),
+            AMReX.array4(k1_em[3], mfi), AMReX.array4(k2_em[3], mfi),
+            AMReX.array4(k3_em[3], mfi), AMReX.array4(rhs_em[3], mfi),
+            rx, ry, rz, nn, dt_try, rtol, atol, e1, e2, e3, e4,
+        )
+        s_err2 += _em_fab_err_norm(
+            AMReX.array4(em[4], mfi), AMReX.array4(em0[4], mfi),
+            AMReX.array4(k1_em[4], mfi), AMReX.array4(k2_em[4], mfi),
+            AMReX.array4(k3_em[4], mfi), AMReX.array4(rhs_em[4], mfi),
+            rx, ry, rz, nn, dt_try, rtol, atol, e1, e2, e3, e4,
+        )
+        s_err2 += _em_fab_err_norm(
+            AMReX.array4(em[5], mfi), AMReX.array4(em0[5], mfi),
+            AMReX.array4(k1_em[5], mfi), AMReX.array4(k2_em[5], mfi),
+            AMReX.array4(k3_em[5], mfi), AMReX.array4(rhs_em[5], mfi),
+            rx, ry, rz, nn, dt_try, rtol, atol, e1, e2, e3, e4,
+        )
+        s_err2 += _em_fab_err_norm(
+            AMReX.array4(em[6], mfi), AMReX.array4(em0[6], mfi),
+            AMReX.array4(k1_em[6], mfi), AMReX.array4(k2_em[6], mfi),
+            AMReX.array4(k3_em[6], mfi), AMReX.array4(rhs_em[6], mfi),
+            rx, ry, rz, nn, dt_try, rtol, atol, e1, e2, e3, e4,
+        )
+        err_buf[1] += s_err2
+        err_buf[2] += Float64(6 * nn * length(rx) * length(ry) * length(rz))
     end
-    loc_err2 = loc_err2_ref[]
-    loc_n = loc_n_ref[]
+    loc_err2 = err_buf[1]
+    loc_n = err_buf[2]
     for (s, st) in enumerate(sim.species_states), (p, patch) in enumerate(st.patches)
         C, C0, R = patch.C, patch.C0, patch.rhs
         s1, s2, s3 = k1_sp[s][p], k2_sp[s][p], k3_sp[s][p]
-        @inbounds for idx in eachindex(C)
+        sp_err2 = 0.0
+        @inbounds @simd for idx in eachindex(C)
             err = dt_try * (e1 * Float64(s1[idx]) + e2 * Float64(s2[idx]) + e3 * Float64(s3[idx]) + e4 * Float64(R[idx]))
             sc = atol + rtol * max(abs(Float64(C0[idx])), abs(Float64(C[idx])))
             r = err / sc
-            loc_err2 += r * r
-            loc_n += 1.0
+            sp_err2 += r * r
         end
+        loc_err2 += sp_err2
+        loc_n += Float64(length(C))
     end
 
     tot_err2 = Float64(AMReX.parallel_reduce_sum_real(loc_err2))

@@ -16,7 +16,7 @@ Layout:
   hold the exterior face values at patch boundaries populated by
   `exchange_face_traces!`.
 """
-mutable struct SpeciesPatch{ND, FT <: AbstractFloat}
+struct SpeciesPatch{ND, FT <: AbstractFloat}
     grid_idx::Int
     rx::UnitRange{Int}
     ry::UnitRange{Int}
@@ -56,7 +56,7 @@ Full multi-patch MPI state of one plasma species on `HermiteGrid{ND}`, pairing
 a `HermiteSpecies{FT}` descriptor with per-patch `SpeciesPatch` storage and a
 reusable chunked AMReX face-trace `MultiFab` for inter-patch/MPI communication.
 """
-mutable struct SpeciesState{ND, FT <: AbstractFloat}
+struct SpeciesState{ND, FT <: AbstractFloat}
     species::HermiteSpecies{FT}
     patches::Vector{SpeciesPatch{ND, FT}}
     patch_map::Dict{Int, Int}
@@ -69,9 +69,7 @@ function _build_local_face_copies(patches::Vector{SpeciesPatch{ND, FT}}, grid::H
     descs = _FaceCopyDesc[]
     Int(AMReX.parallel_nprocs()) == 1 || return descs
 
-    geom = AMReX.geometry(grid, 0)
-    dom = AMReX.domain(geom)
-    drx, dry, drz = AMReX.bounds(dom)
+    drx, dry, drz = grid.dom_bounds
     dom_lo = (first(drx), first(dry), first(drz))
     dom_hi = (last(drx), last(dry), last(drz))
     per = grid.is_periodic
@@ -202,22 +200,25 @@ function _exchange_trace_chunk!(
         patch = state.patches[state.patch_map[gidx]]
         rx, ry, rz = patch.rx, patch.ry, patch.rz
         nx, ny, nz = length(rx), length(ry), length(rz)
-        C_flat = reshape(patch.C, nh, patch.n_nodes, nx, ny, nz)
+        nn = patch.n_nodes
+        C = patch.C
         @inbounds if ax == 1
             i_lo_g = first(rx)
             i_hi_g = last(rx)
             for kz in 1:nz, jy in 1:ny
                 kg = first(rz) + kz - 1
                 jg = first(ry) + jy - 1
+                yz_off = nx * ((jy - 1) + ny * (kz - 1))
                 for f in 1:nf
                     sp_lo = _face_to_vol_node(1, 1, f, P, Val(ND))
                     sp_hi = _face_to_vol_node(1, P, f, P, Val(ND))
+                    base_C_lo = ((sp_lo - 1) + nn * yz_off) * nh + (c0 - 1)
+                    base_C_hi = ((sp_hi - 1) + nn * ((nx - 1) + yz_off)) * nh + (c0 - 1)
                     base_lo = (f - 1) * nc
                     base_hi = hi_offset + base_lo
                     for h in 1:nc
-                        hh = c0 + h - 1
-                        arr[i_lo_g, jg, kg, base_lo + h] = Float64(C_flat[hh, sp_lo, 1, jy, kz])
-                        arr[i_hi_g, jg, kg, base_hi + h] = Float64(C_flat[hh, sp_hi, nx, jy, kz])
+                        arr[i_lo_g, jg, kg, base_lo + h] = Float64(C[base_C_lo + h])
+                        arr[i_hi_g, jg, kg, base_hi + h] = Float64(C[base_C_hi + h])
                     end
                 end
             end
@@ -227,15 +228,18 @@ function _exchange_trace_chunk!(
             for kz in 1:nz, ix in 1:nx
                 kg = first(rz) + kz - 1
                 ig = first(rx) + ix - 1
+                lo_off = (ix - 1) + nx * (ny * (kz - 1))
+                hi_off = (ix - 1) + nx * ((ny - 1) + ny * (kz - 1))
                 for f in 1:nf
                     sp_lo = _face_to_vol_node(2, 1, f, P, Val(ND))
                     sp_hi = _face_to_vol_node(2, P, f, P, Val(ND))
+                    base_C_lo = ((sp_lo - 1) + nn * lo_off) * nh + (c0 - 1)
+                    base_C_hi = ((sp_hi - 1) + nn * hi_off) * nh + (c0 - 1)
                     base_lo = (f - 1) * nc
                     base_hi = hi_offset + base_lo
                     for h in 1:nc
-                        hh = c0 + h - 1
-                        arr[ig, j_lo_g, kg, base_lo + h] = Float64(C_flat[hh, sp_lo, ix, 1, kz])
-                        arr[ig, j_hi_g, kg, base_hi + h] = Float64(C_flat[hh, sp_hi, ix, ny, kz])
+                        arr[ig, j_lo_g, kg, base_lo + h] = Float64(C[base_C_lo + h])
+                        arr[ig, j_hi_g, kg, base_hi + h] = Float64(C[base_C_hi + h])
                     end
                 end
             end
@@ -245,15 +249,18 @@ function _exchange_trace_chunk!(
             for jy in 1:ny, ix in 1:nx
                 jg = first(ry) + jy - 1
                 ig = first(rx) + ix - 1
+                lo_off = (ix - 1) + nx * (jy - 1)
+                hi_off = lo_off + nx * ny * (nz - 1)
                 for f in 1:nf
                     sp_lo = _face_to_vol_node(3, 1, f, P, Val(ND))
                     sp_hi = _face_to_vol_node(3, P, f, P, Val(ND))
+                    base_C_lo = ((sp_lo - 1) + nn * lo_off) * nh + (c0 - 1)
+                    base_C_hi = ((sp_hi - 1) + nn * hi_off) * nh + (c0 - 1)
                     base_lo = (f - 1) * nc
                     base_hi = hi_offset + base_lo
                     for h in 1:nc
-                        hh = c0 + h - 1
-                        arr[ig, jg, k_lo_g, base_lo + h] = Float64(C_flat[hh, sp_lo, ix, jy, 1])
-                        arr[ig, jg, k_hi_g, base_hi + h] = Float64(C_flat[hh, sp_hi, ix, jy, nz])
+                        arr[ig, jg, k_lo_g, base_lo + h] = Float64(C[base_C_lo + h])
+                        arr[ig, jg, k_hi_g, base_hi + h] = Float64(C[base_C_hi + h])
                     end
                 end
             end
@@ -272,56 +279,59 @@ function _exchange_trace_chunk!(
         @inbounds if ax == 1
             ilo_nbr = first(rx) - 1
             ihi_nbr = last(rx) + 1
-            xlo_flat = reshape(patch.x_lo_nbr, nh, nf, ny, nz)
-            xhi_flat = reshape(patch.x_hi_nbr, nh, nf, ny, nz)
+            xlo = patch.x_lo_nbr
+            xhi = patch.x_hi_nbr
             for kz in 1:nz, jy in 1:ny
                 kg = first(rz) + kz - 1
                 jg = first(ry) + jy - 1
+                yz_off = (jy - 1) + ny * (kz - 1)
                 for f in 1:nf
+                    base_nbr = ((f - 1) + nf * yz_off) * nh + (c0 - 1)
                     base_lo = (f - 1) * nc
                     base_hi = hi_offset + base_lo
                     for h in 1:nc
-                        hh = c0 + h - 1
                         # Left neighbor cell's right face is in hi_offset slot
-                        xlo_flat[hh, f, jy, kz] = FT(arr[ilo_nbr, jg, kg, base_hi + h])
+                        xlo[base_nbr + h] = FT(arr[ilo_nbr, jg, kg, base_hi + h])
                         # Right neighbor cell's left face is in lo slot
-                        xhi_flat[hh, f, jy, kz] = FT(arr[ihi_nbr, jg, kg, base_lo + h])
+                        xhi[base_nbr + h] = FT(arr[ihi_nbr, jg, kg, base_lo + h])
                     end
                 end
             end
         elseif ax == 2
             jlo_nbr = first(ry) - 1
             jhi_nbr = last(ry) + 1
-            ylo_flat = reshape(patch.y_lo_nbr, nh, nf, nx, nz)
-            yhi_flat = reshape(patch.y_hi_nbr, nh, nf, nx, nz)
+            ylo = patch.y_lo_nbr
+            yhi = patch.y_hi_nbr
             for kz in 1:nz, ix in 1:nx
                 kg = first(rz) + kz - 1
                 ig = first(rx) + ix - 1
+                xz_off = (ix - 1) + nx * (kz - 1)
                 for f in 1:nf
+                    base_nbr = ((f - 1) + nf * xz_off) * nh + (c0 - 1)
                     base_lo = (f - 1) * nc
                     base_hi = hi_offset + base_lo
                     for h in 1:nc
-                        hh = c0 + h - 1
-                        ylo_flat[hh, f, ix, kz] = FT(arr[ig, jlo_nbr, kg, base_hi + h])
-                        yhi_flat[hh, f, ix, kz] = FT(arr[ig, jhi_nbr, kg, base_lo + h])
+                        ylo[base_nbr + h] = FT(arr[ig, jlo_nbr, kg, base_hi + h])
+                        yhi[base_nbr + h] = FT(arr[ig, jhi_nbr, kg, base_lo + h])
                     end
                 end
             end
         else
             klo_nbr = first(rz) - 1
             khi_nbr = last(rz) + 1
-            zlo_flat = reshape(patch.z_lo_nbr, nh, nf, nx, ny)
-            zhi_flat = reshape(patch.z_hi_nbr, nh, nf, nx, ny)
+            zlo = patch.z_lo_nbr
+            zhi = patch.z_hi_nbr
             for jy in 1:ny, ix in 1:nx
                 jg = first(ry) + jy - 1
                 ig = first(rx) + ix - 1
+                xy_off = (ix - 1) + nx * (jy - 1)
                 for f in 1:nf
+                    base_nbr = ((f - 1) + nf * xy_off) * nh + (c0 - 1)
                     base_lo = (f - 1) * nc
                     base_hi = hi_offset + base_lo
                     for h in 1:nc
-                        hh = c0 + h - 1
-                        zlo_flat[hh, f, ix, jy] = FT(arr[ig, jg, klo_nbr, base_hi + h])
-                        zhi_flat[hh, f, ix, jy] = FT(arr[ig, jg, khi_nbr, base_lo + h])
+                        zlo[base_nbr + h] = FT(arr[ig, jg, klo_nbr, base_hi + h])
+                        zhi[base_nbr + h] = FT(arr[ig, jg, khi_nbr, base_lo + h])
                     end
                 end
             end
@@ -417,9 +427,7 @@ function exchange_face_traces!(
 
     # 4. Non-periodic physical domain boundary conditions
     if !all(per)
-        geom = AMReX.geometry(grid, 0)
-        dom = AMReX.domain(geom)
-        drx, dry, drz = AMReX.bounds(dom)
+        drx, dry, drz = grid.dom_bounds
         xlo, xhi = first(drx), last(drx)
         ylo, yhi = first(dry), last(dry)
         zlo, zhi = first(drz), last(drz)

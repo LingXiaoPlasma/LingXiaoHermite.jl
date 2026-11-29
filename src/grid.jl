@@ -8,7 +8,7 @@
 Spatial grid descriptor for an `ND`-dimensional (`ND ∈ {1, 2, 3}`) nodal GLL
 Hermite-DG Vlasov-Maxwell solver backed by `AMReX.JlAmrCoreAllocated`.
 """
-mutable struct HermiteGrid{ND} <: AbstractAMReXGrid{ND}
+struct HermiteGrid{ND} <: AbstractAMReXGrid{ND}
     amr::AMReX.JlAmrCoreAllocated
     geoms::Vector{AMReX.JlGeometryAllocated}
     P::Int
@@ -18,6 +18,7 @@ mutable struct HermiteGrid{ND} <: AbstractAMReXGrid{ND}
     is_periodic::NTuple{3, Bool}
     max_level::Int
     max_grid_size::NTuple{3, Int}
+    dom_bounds::NTuple{3, UnitRange{Int}}
 end
 
 function HermiteGrid{ND}(
@@ -45,5 +46,6 @@ function HermiteGrid{ND}(
         max_grid_size = mgs, blocking_factor = 4, init = true,
     )
     geoms = cache_level_geometries(amr)
-    return HermiteGrid{ND}(amr, geoms, P, n_cells, plo, phi, per3, max_level, mgs)
+    dom_bounds = AMReX.bounds(AMReX.domain(geoms[1]))
+    return HermiteGrid{ND}(amr, geoms, P, n_cells, plo, phi, per3, max_level, mgs, dom_bounds)
 end
