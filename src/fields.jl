@@ -38,8 +38,8 @@ struct MaxwellFields{ND}
 end
 
 function _alloc_em_mf(grid::HermiteGrid, ncomp::Int, nghost::Int; init_val::Float64 = 0.0)
-    ba = AMReX.box_array(grid, 0)
-    dm = AMReX.dist_map(grid, 0)
+    ba = AMReX.box_array(grid, grid.coupling_level)
+    dm = AMReX.dist_map(grid, grid.coupling_level)
     mf = AMReX.MultiFab(ba, dm, ncomp, nghost)
     AMReX.set_val!(mf, init_val)
     return mf
@@ -179,18 +179,29 @@ function _fill_single_em_ghost!(
 end
 
 """
-    fill_em_ghosts!(fields::MaxwellFields{ND}, grid::HermiteGrid{ND}; bc_type=:outflow)
+    fill_em_ghosts!(fields::MaxwellFields{ND}, grid::HermiteGrid{ND}; bc_type=:outflow, ext_em_bc_cb=nothing)
 
 Exchange inter-patch, periodic, and MPI guard cells of `Ex, Ey, Ez, Bx, By, Bz`
 via `AMReX.fill_boundary!`, and apply non-periodic domain boundary conditions
-(`:outflow` or `:perfect_conductor`).
+(`:outflow`, `:perfect_conductor`, or an external coupling callback `ext_em_bc_cb(fields, grid)`).
 """
 function fill_em_ghosts!(
         fields::MaxwellFields{ND},
         grid::HermiteGrid{ND};
         bc_type::Symbol = :outflow,
+        ext_em_bc_cb = nothing,
     ) where {ND}
-    geom = AMReX.geometry(grid, 0)
+    geom = AMReX.geometry(grid, grid.coupling_level)
+    if ext_em_bc_cb !== nothing
+        ext_em_bc_cb(fields, grid)
+        AMReX.fill_boundary!(fields.Ex, geom)
+        AMReX.fill_boundary!(fields.Ey, geom)
+        AMReX.fill_boundary!(fields.Ez, geom)
+        AMReX.fill_boundary!(fields.Bx, geom)
+        AMReX.fill_boundary!(fields.By, geom)
+        AMReX.fill_boundary!(fields.Bz, geom)
+        return nothing
+    end
     dom_bounds = grid.dom_bounds
     per = grid.is_periodic
     P = grid.P

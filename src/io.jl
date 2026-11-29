@@ -41,8 +41,8 @@ function compute_diagnostics(sim)::SimulationDiagnostics
     grid = sim.grid
     ND = ndim_spatial(grid)
     P = grid.P
-    dx = AMReX.cell_sizes(grid, 0)
-    inv_dx = AMReX.inv_cell_sizes(grid, 0)
+    dx = AMReX.cell_sizes(grid, grid.coupling_level)
+    inv_dx = AMReX.inv_cell_sizes(grid, grid.coupling_level)
     vol_x = prod(d -> dx[d] * 0.5, 1:ND)
     w_sp = spatial_node_weights(sim.basis_f64, Val(ND))
     nn = P^ND
@@ -238,9 +238,9 @@ function write_hermite_plotfile(filename::AbstractString, sim; hdf5::Bool = fals
         append!(varnames, ["n_$nm", "ux_$nm", "uy_$nm", "uz_$nm"])
     end
 
-    ba = AMReX.box_array(grid, 0)
-    dm = AMReX.dist_map(grid, 0)
-    geom = AMReX.geometry(grid, 0)
+    ba = AMReX.box_array(grid, grid.coupling_level)
+    dm = AMReX.dist_map(grid, grid.coupling_level)
+    geom = AMReX.geometry(grid, grid.coupling_level)
     plt = AMReX.MultiFab(ba, dm, length(varnames), 0)
 
     mfs10 = (
@@ -388,7 +388,7 @@ function write_vtk_fields(filename::AbstractString, sim)
     w_sp = spatial_node_weights(sim.basis_f64, Val(ND))
     inv_vol_ref = 1.0 / (2.0^ND)
     nx, ny, nz = grid.n_cells
-    dx = AMReX.cell_sizes(grid, 0)
+    dx = AMReX.cell_sizes(grid, grid.coupling_level)
     plo = grid.prob_lo
 
     xs = [plo[1] + (i - 0.5) * dx[1] for i in 1:nx]

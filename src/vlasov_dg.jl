@@ -575,9 +575,10 @@ function vlasov_rhs!(
         basis::GLLBasis{P, FT};
         wpe_wce::Float64 = 1.0,
         bc_type::Symbol = :outflow,
+        ext_trace_bc_cb = nothing,
     ) where {ND, FT <: AbstractFloat, P}
-    exchange_face_traces!(state, grid; bc_type = bc_type)
-    inv_dx = AMReX.inv_cell_sizes(grid, 0)
+    exchange_face_traces!(state, grid; bc_type = bc_type, ext_trace_bc_cb = ext_trace_bc_cb)
+    inv_dx = AMReX.inv_cell_sizes(grid, grid.coupling_level)
     sp = state.species
 
     AMReX.each_fab(fields.Ex) do mfi, _, ex
@@ -604,17 +605,25 @@ end
 Evaluate the coupled semi-discrete Vlasov-Maxwell right-hand side for all
 species and electromagnetic fields in `sim`.
 """
-function compute_rhs!(sim)
+function compute_rhs!(
+        sim;
+        ext_em_bc_cb = nothing,
+        ext_trace_bc_cb = nothing,
+        rhs_post_cb = nothing,
+    )
     @timeit sim.timer "compute_moments" compute_moments!(sim.fields, sim.species_states, sim.grid)
     @timeit sim.timer "maxwell_rhs" maxwell_rhs!(
         sim.fields, sim.grid, sim.basis_f64;
         flux = sim.maxwell_flux, wpe_wce = sim.wpe_wce, bc_type = sim.bc_type,
+        ext_em_bc_cb = ext_em_bc_cb,
     )
     @timeit sim.timer "vlasov_rhs" for st in sim.species_states
         vlasov_rhs!(
             st, sim.fields, sim.grid, sim.basis;
             wpe_wce = sim.wpe_wce, bc_type = sim.bc_type,
+            ext_trace_bc_cb = ext_trace_bc_cb,
         )
     end
+    rhs_post_cb !== nothing && rhs_post_cb(sim)
     return nothing
 end

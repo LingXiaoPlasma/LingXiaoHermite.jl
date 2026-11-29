@@ -14,7 +14,7 @@ function compute_cfl_dt(sim; cfl::Real = sim.cfl)::Float64
     grid = sim.grid
     ND = ndim_spatial(grid)
     P = grid.P
-    inv_dx = AMReX.inv_cell_sizes(grid, 0)
+    inv_dx = AMReX.inv_cell_sizes(grid, grid.coupling_level)
     dg_fac = Float64(2 * (P - 1) + 1)
 
     max_rate = dg_fac * sum(d -> inv_dx[d], 1:ND) # EM waves (c = 1)
@@ -214,19 +214,25 @@ end
 Advance `sim` by `dt` using the 3-stage 3rd-order Strong-Stability-Preserving
 Runge-Kutta (Shu-Osher) method.
 """
-function ssprk3_step!(sim, dt::Float64)
+function ssprk3_step!(
+        sim,
+        dt::Float64;
+        ext_em_bc_cb = nothing,
+        ext_trace_bc_cb = nothing,
+        rhs_post_cb = nothing,
+    )
     _save_base_state!(sim)
 
     # Stage 1: U^(1) = U^n + dt * F(U^n)
-    compute_rhs!(sim)
+    compute_rhs!(sim; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb)
     _stage_combine!(sim, 1.0, 0.0, dt)
 
     # Stage 2: U^(2) = 3/4 U^n + 1/4 U^(1) + 1/4 dt * F(U^(1))
-    compute_rhs!(sim)
+    compute_rhs!(sim; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb)
     _stage_combine!(sim, 0.75, 0.25, 0.25 * dt)
 
     # Stage 3: U^(n+1) = 1/3 U^n + 2/3 U^(2) + 2/3 dt * F(U^(2))
-    compute_rhs!(sim)
+    compute_rhs!(sim; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb)
     _stage_combine!(sim, 1.0 / 3.0, 2.0 / 3.0, (2.0 / 3.0) * dt)
 
     sim.t += dt
@@ -263,9 +269,12 @@ end
         rtol::Float64,
         atol::Float64,
         k1_em, k2_em, k3_em,
-        k1_sp, k2_sp, k3_sp,
+        k1_sp, k2_sp, k3_sp;
+        ext_em_bc_cb = nothing,
+        ext_trace_bc_cb = nothing,
+        rhs_post_cb = nothing,
     )::Float64
-    compute_rhs!(sim)
+    compute_rhs!(sim; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb)
     rhs_em = _em_rhs_tuple(sim.fields)
     em = _em_tuple(sim.fields)
     em0 = _em0_tuple(sim.fields)
@@ -343,25 +352,28 @@ function bs32_step!(
         adaptive::Bool = false,
         rtol::Float64 = 1.0e-5,
         atol::Float64 = 1.0e-8,
+        ext_em_bc_cb = nothing,
+        ext_trace_bc_cb = nothing,
+        rhs_post_cb = nothing,
     )::Float64
     k_em, k_sp = _ensure_rk_stages!(sim, 3)
     k1_em, k2_em, k3_em = k_em[1], k_em[2], k_em[3]
     k1_sp, k2_sp, k3_sp = k_sp[1], k_sp[2], k_sp[3]
 
     _save_base_state!(sim)
-    compute_rhs!(sim)
+    compute_rhs!(sim; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb)
     _copy_rhs_to_stage!(k1_em, k1_sp, sim)
 
     dt_try = dt
     while true
         # Stage 2: U2 = U0 + (1/2) dt * k1
         _set_from_stages!(sim, dt_try, (0.5,), (k1_em,), (k1_sp,))
-        compute_rhs!(sim)
+        compute_rhs!(sim; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb)
         _copy_rhs_to_stage!(k2_em, k2_sp, sim)
 
         # Stage 3: U3 = U0 + (3/4) dt * k2
         _set_from_stages!(sim, dt_try, (0.75,), (k2_em,), (k2_sp,))
-        compute_rhs!(sim)
+        compute_rhs!(sim; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb)
         _copy_rhs_to_stage!(k3_em, k3_sp, sim)
 
         # 3rd-order solution: U_new = U0 + dt * (2/9 k1 + 1/3 k2 + 4/9 k3)
@@ -380,7 +392,8 @@ function bs32_step!(
         # err = U3 - U2 = dt * (-5/72 k1 + 1/12 k2 + 1/9 k3 - 1/8 k4)
         err_norm = _bs32_adaptive_error_norm(
             sim, dt_try, rtol, atol,
-            k1_em, k2_em, k3_em, k1_sp, k2_sp, k3_sp,
+            k1_em, k2_em, k3_em, k1_sp, k2_sp, k3_sp;
+            ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb,
         )
 
         if err_norm <= 1.0 || dt_try <= 1.0e-12
@@ -401,26 +414,32 @@ end
 
 Advance `sim` by `dt` using the classic 4-stage 4th-order Runge-Kutta method.
 """
-function rk4_step!(sim, dt::Float64)
+function rk4_step!(
+        sim,
+        dt::Float64;
+        ext_em_bc_cb = nothing,
+        ext_trace_bc_cb = nothing,
+        rhs_post_cb = nothing,
+    )
     k_em, k_sp = _ensure_rk_stages!(sim, 4)
     k1_em, k2_em, k3_em, k4_em = k_em[1], k_em[2], k_em[3], k_em[4]
     k1_sp, k2_sp, k3_sp, k4_sp = k_sp[1], k_sp[2], k_sp[3], k_sp[4]
 
     _save_base_state!(sim)
 
-    compute_rhs!(sim)
+    compute_rhs!(sim; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb)
     _copy_rhs_to_stage!(k1_em, k1_sp, sim)
 
     _set_from_stages!(sim, dt, (0.5,), (k1_em,), (k1_sp,))
-    compute_rhs!(sim)
+    compute_rhs!(sim; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb)
     _copy_rhs_to_stage!(k2_em, k2_sp, sim)
 
     _set_from_stages!(sim, dt, (0.5,), (k2_em,), (k2_sp,))
-    compute_rhs!(sim)
+    compute_rhs!(sim; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb)
     _copy_rhs_to_stage!(k3_em, k3_sp, sim)
 
     _set_from_stages!(sim, dt, (1.0,), (k3_em,), (k3_sp,))
-    compute_rhs!(sim)
+    compute_rhs!(sim; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb)
     _copy_rhs_to_stage!(k4_em, k4_sp, sim)
 
     _set_from_stages!(
@@ -439,43 +458,49 @@ end
 Advance `sim` by `dt` using the 6-stage 5th-order Runge-Kutta-Fehlberg method
 (Koshkarov et al. 2020, Sec. 6 & Sec. 8.1).
 """
-function rkf45_step!(sim, dt::Float64)
+function rkf45_step!(
+        sim,
+        dt::Float64;
+        ext_em_bc_cb = nothing,
+        ext_trace_bc_cb = nothing,
+        rhs_post_cb = nothing,
+    )
     k_em, k_sp = _ensure_rk_stages!(sim, 6)
     k1_em, k2_em, k3_em, k4_em, k5_em, k6_em = k_em[1], k_em[2], k_em[3], k_em[4], k_em[5], k_em[6]
     k1_sp, k2_sp, k3_sp, k4_sp, k5_sp, k6_sp = k_sp[1], k_sp[2], k_sp[3], k_sp[4], k_sp[5], k_sp[6]
 
     _save_base_state!(sim)
 
-    compute_rhs!(sim)
+    compute_rhs!(sim; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb)
     _copy_rhs_to_stage!(k1_em, k1_sp, sim)
 
     _set_from_stages!(sim, dt, (1.0 / 4.0,), (k1_em,), (k1_sp,))
-    compute_rhs!(sim)
+    compute_rhs!(sim; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb)
     _copy_rhs_to_stage!(k2_em, k2_sp, sim)
 
     _set_from_stages!(sim, dt, (3.0 / 32.0, 9.0 / 32.0), (k1_em, k2_em), (k1_sp, k2_sp))
-    compute_rhs!(sim)
+    compute_rhs!(sim; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb)
     _copy_rhs_to_stage!(k3_em, k3_sp, sim)
 
     _set_from_stages!(
         sim, dt, (1932.0 / 2197.0, -7200.0 / 2197.0, 7296.0 / 2197.0),
         (k1_em, k2_em, k3_em), (k1_sp, k2_sp, k3_sp)
     )
-    compute_rhs!(sim)
+    compute_rhs!(sim; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb)
     _copy_rhs_to_stage!(k4_em, k4_sp, sim)
 
     _set_from_stages!(
         sim, dt, (439.0 / 216.0, -8.0, 3680.0 / 513.0, -845.0 / 4104.0),
         (k1_em, k2_em, k3_em, k4_em), (k1_sp, k2_sp, k3_sp, k4_sp)
     )
-    compute_rhs!(sim)
+    compute_rhs!(sim; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb)
     _copy_rhs_to_stage!(k5_em, k5_sp, sim)
 
     _set_from_stages!(
         sim, dt, (-8.0 / 27.0, 2.0, -3544.0 / 2565.0, 1859.0 / 4104.0, -11.0 / 40.0),
         (k1_em, k2_em, k3_em, k4_em, k5_em), (k1_sp, k2_sp, k3_sp, k4_sp, k5_sp)
     )
-    compute_rhs!(sim)
+    compute_rhs!(sim; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb)
     _copy_rhs_to_stage!(k6_em, k6_sp, sim)
 
     # 5th-order weights: 16/135 k1 + 6656/12825 k3 + 28561/56430 k4 - 9/50 k5 + 2/55 k6

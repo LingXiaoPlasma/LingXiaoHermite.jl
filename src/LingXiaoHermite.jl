@@ -17,9 +17,10 @@ using AMReX: AMReX, build_amrcore, cache_level_geometries, n_levels
 using JLD2: jldsave, load
 using LinearAlgebra: Diagonal, SymTridiagonal, eigen
 using LingXiaoBase: @_cpu_batch, AbstractAMReXGrid, AbstractCallback, AbstractPlasmaSimulation,
-    AbstractPlasmaSpecies, AbstractTimedObject, GLLBasis, LingXiaoBase, cell_node_coord,
-    gll_basis, ndim_spatial, node_index_1d, node_index_2d, node_index_3d,
-    spatial_node_weights, step!, total_spatial_cells
+    AbstractPlasmaSpecies, AbstractTimedObject, AbstractUnitSystem, GLLBasis,
+    LingXiaoBase, NormalizedUnits, cell_node_coord, gll_basis, ndim_spatial, node_index_1d,
+    node_index_2d, node_index_3d, reallocate_fields!, spatial_node_weights, step!,
+    total_spatial_cells, units
 using LingXiaoIO: LingXiaoIO
 using MuladdMacro: @muladd
 using PrecompileTools: @compile_workload, @setup_workload
@@ -41,12 +42,12 @@ include("simulation.jl")
 export GLLBasis, gll_basis, node_index_1d, node_index_2d, node_index_3d,
     spatial_node_weights, cell_node_coord
 export AbstractCollisionModel, NoCollisions, KoshkarovCubicCollisions, HyperCollisions,
-    HermiteSpecies, n_hermite, maxwellian_hermite_coeff, evaluate_vdf,
-    build_streaming_matrices, build_collision_rates
+    HermiteSpecies, n_hermite, maxwellian_hermite_coeff, fill_maxwellian_1d_coeffs!,
+    evaluate_vdf, build_streaming_matrices, build_collision_rates
 export HermiteGrid, ndim_spatial, n_levels, total_spatial_cells
 export MaxwellFields, fill_em_ghosts!
 export SpeciesPatch, SpeciesState, exchange_face_traces!
-export compute_moments!, maxwell_rhs!
+export compute_moments!, extract_hermite_moments!, maxwell_rhs!
 export vlasov_rhs!, compute_rhs!
 export compute_cfl_dt, ssprk3_step!, bs32_step!, rk4_step!, rkf45_step!
 export SimulationDiagnostics, compute_diagnostics, write_hermite_plotfile,
@@ -54,7 +55,7 @@ export SimulationDiagnostics, compute_diagnostics, write_hermite_plotfile,
     AbstractCallback, SummaryCallback, PlotfileCallback, CheckpointCallback
 export HermiteSimulation, step!, run_simulation!, init_fields!,
     init_maxwellian!, init_whistler_1d3v!, init_tearing_2d3v!, init_orszag_tang_2d3v!,
-    reverse_time_state!
+    reverse_time_state!, reallocate_fields!, units
 
 include("precompile.jl")
 

@@ -8,17 +8,18 @@
 Spatial grid descriptor for an `ND`-dimensional (`ND ∈ {1, 2, 3}`) nodal GLL
 Hermite-DG Vlasov-Maxwell solver backed by `AMReX.JlAmrCoreAllocated`.
 """
-struct HermiteGrid{ND} <: AbstractAMReXGrid{ND}
-    amr::AMReX.JlAmrCoreAllocated
+mutable struct HermiteGrid{ND} <: AbstractAMReXGrid{ND}
+    const amr::AMReX.JlAmrCoreAllocated
     geoms::Vector{AMReX.JlGeometryAllocated}
-    P::Int
+    const P::Int
     n_cells::NTuple{3, Int}
-    prob_lo::NTuple{3, Float64}
-    prob_hi::NTuple{3, Float64}
-    is_periodic::NTuple{3, Bool}
-    max_level::Int
-    max_grid_size::NTuple{3, Int}
+    const prob_lo::NTuple{3, Float64}
+    const prob_hi::NTuple{3, Float64}
+    const is_periodic::NTuple{3, Bool}
+    const max_level::Int
+    const max_grid_size::NTuple{3, Int}
     dom_bounds::NTuple{3, UnitRange{Int}}
+    coupling_level::Int
 end
 
 function HermiteGrid{ND}(
@@ -47,5 +48,39 @@ function HermiteGrid{ND}(
     )
     geoms = cache_level_geometries(amr)
     dom_bounds = AMReX.bounds(AMReX.domain(geoms[1]))
-    return HermiteGrid{ND}(amr, geoms, P, n_cells, plo, phi, per3, max_level, mgs, dom_bounds)
+    return HermiteGrid{ND}(amr, geoms, P, n_cells, plo, phi, per3, max_level, mgs, dom_bounds, 0)
+end
+
+"""
+    HermiteGrid{ND}(amr::AMReX.JlAmrCoreAllocated; P=3, coupling_level=0, max_grid_size=16)
+
+Wrap an existing `AMReX.JlAmrCoreAllocated` at AMR level `coupling_level` so that
+`LingXiaoHermite` operates directly on the shared `AmrCore` grid.
+"""
+function HermiteGrid{ND}(
+        amr::AMReX.JlAmrCoreAllocated;
+        P::Int = 3,
+        coupling_level::Int = 0,
+        max_grid_size::Union{Int, NTuple{3, Int}} = 16,
+    ) where {ND}
+    1 <= ND <= 3 || throw(ArgumentError("Spatial dimension ND must be 1, 2, or 3, got $ND"))
+    P >= 1 || throw(ArgumentError("P must be >= 1, got $P"))
+    fin_lev = Int(AMReX.finest_level(amr))
+    0 <= coupling_level <= fin_lev ||
+        throw(ArgumentError("coupling_level ($coupling_level) must be in 0:$fin_lev"))
+
+    geoms = cache_level_geometries(amr)
+    geom = geoms[coupling_level + 1]
+    dom_bounds = AMReX.bounds(AMReX.domain(geom))
+    n_cells = (length(dom_bounds[1]), length(dom_bounds[2]), length(dom_bounds[3]))
+    plo = AMReX.prob_lo_tuple(geom)
+    phi = AMReX.prob_hi_tuple(geom)
+    per3 = ntuple(d -> AMReX.is_periodic(geom, Int32(d - 1)), Val(3))
+    max_lev = Int(AMReX.max_level(amr))
+    mgs = max_grid_size isa Int ?
+        (max_grid_size, ND >= 2 ? max_grid_size : 1, ND >= 3 ? max_grid_size : 1) :
+        (max_grid_size[1], ND >= 2 ? max_grid_size[2] : 1, ND >= 3 ? max_grid_size[3] : 1)
+    return HermiteGrid{ND}(
+        amr, geoms, P, n_cells, plo, phi, per3, max_lev, mgs, dom_bounds, coupling_level,
+    )
 end

@@ -59,6 +59,153 @@ function compute_moments!(
     return nothing
 end
 
+"""
+    extract_hermite_moments!(
+        rho_mf, mx_mf, my_mf, mz_mf,
+        pxx_mf, pyy_mf, pzz_mf, pxy_mf, pxz_mf, pyz_mf,
+        species_states, grid;
+        pe_mf = nothing,
+    )
+
+Evaluate nodal GLL mass density `rho_mf`, momentum density `mx..mz_mf`,
+center-of-mass thermal pressure tensor components `pxx..pyz_mf` (and optionally
+isotropic electron thermal pressure `pe_mf` over species with `q < 0`) across
+all species in `species_states`.
+"""
+function extract_hermite_moments!(
+        rho_mf::AMReX.JlMultiFab,
+        mx_mf::AMReX.JlMultiFab,
+        my_mf::AMReX.JlMultiFab,
+        mz_mf::AMReX.JlMultiFab,
+        pxx_mf::AMReX.JlMultiFab,
+        pyy_mf::AMReX.JlMultiFab,
+        pzz_mf::AMReX.JlMultiFab,
+        pxy_mf::AMReX.JlMultiFab,
+        pxz_mf::AMReX.JlMultiFab,
+        pyz_mf::AMReX.JlMultiFab,
+        species_states::AbstractVector{<:SpeciesState{ND}},
+        grid::HermiteGrid{ND};
+        pe_mf::Union{Nothing, AMReX.JlMultiFab} = nothing,
+    ) where {ND}
+    _ = grid
+    for mf in (rho_mf, mx_mf, my_mf, mz_mf, pxx_mf, pyy_mf, pzz_mf, pxy_mf, pxz_mf, pyz_mf)
+        AMReX.set_val!(mf, 0.0)
+    end
+    pe_mf !== nothing && AMReX.set_val!(pe_mf, 0.0)
+
+    inv_sqrt2 = inv(sqrt(2.0))
+    sqrt2 = sqrt(2.0)
+
+    for st in species_states
+        sp = st.species
+        Mx, My, Mz = sp.M
+        ms = Float64(sp.m)
+        qs = Float64(sp.q)
+        is_ele = qs < 0.0
+        αx, αy, αz = Float64(sp.alpha[1]), Float64(sp.alpha[2]), Float64(sp.alpha[3])
+        ux, uy, uz = Float64(sp.u[1]), Float64(sp.u[2]), Float64(sp.u[3])
+        vol = αx * αy * αz
+        m_vol = ms * vol
+
+        AMReX.each_fab(rho_mf) do mfi, _, rho_arr
+            gidx = Int(AMReX.grid_index(mfi))
+            patch = st.patches[st.patch_map[gidx]]
+            mx_a = AMReX.array4(mx_mf, mfi)
+            my_a = AMReX.array4(my_mf, mfi)
+            mz_a = AMReX.array4(mz_mf, mfi)
+            pxx_a = AMReX.array4(pxx_mf, mfi)
+            pyy_a = AMReX.array4(pyy_mf, mfi)
+            pzz_a = AMReX.array4(pzz_mf, mfi)
+            pxy_a = AMReX.array4(pxy_mf, mfi)
+            pxz_a = AMReX.array4(pxz_mf, mfi)
+            pyz_a = AMReX.array4(pyz_mf, mfi)
+            pe_a = pe_mf !== nothing ? AMReX.array4(pe_mf, mfi) : rho_arr
+            C = patch.C
+            rx, ry, rz = patch.rx, patch.ry, patch.rz
+            nx, ny, nz = length(rx), length(ry), length(rz)
+            nn = patch.n_nodes
+
+            @inbounds for kz in 1:nz, jy in 1:ny, ix in 1:nx
+                ig = first(rx) + ix - 1
+                jg = first(ry) + jy - 1
+                kg = first(rz) + kz - 1
+                for s in 1:nn
+                    c000 = Float64(C[1, 1, 1, s, ix, jy, kz])
+                    c100 = Mx >= 2 ? Float64(C[2, 1, 1, s, ix, jy, kz]) : 0.0
+                    c010 = My >= 2 ? Float64(C[1, 2, 1, s, ix, jy, kz]) : 0.0
+                    c001 = Mz >= 2 ? Float64(C[1, 1, 2, s, ix, jy, kz]) : 0.0
+                    c200 = Mx >= 3 ? Float64(C[3, 1, 1, s, ix, jy, kz]) : 0.0
+                    c020 = My >= 3 ? Float64(C[1, 3, 1, s, ix, jy, kz]) : 0.0
+                    c002 = Mz >= 3 ? Float64(C[1, 1, 3, s, ix, jy, kz]) : 0.0
+                    c110 = (Mx >= 2 && My >= 2) ? Float64(C[2, 2, 1, s, ix, jy, kz]) : 0.0
+                    c101 = (Mx >= 2 && Mz >= 2) ? Float64(C[2, 1, 2, s, ix, jy, kz]) : 0.0
+                    c011 = (My >= 2 && Mz >= 2) ? Float64(C[1, 2, 2, s, ix, jy, kz]) : 0.0
+
+                    nvx = ux * c000 + αx * inv_sqrt2 * c100
+                    nvy = uy * c000 + αy * inv_sqrt2 * c010
+                    nvz = uz * c000 + αz * inv_sqrt2 * c001
+                    nv2x = (ux * ux + 0.5 * αx * αx) * c000 + sqrt2 * ux * αx * c100 + (αx * αx * inv_sqrt2) * c200
+                    nv2y = (uy * uy + 0.5 * αy * αy) * c000 + sqrt2 * uy * αy * c010 + (αy * αy * inv_sqrt2) * c020
+                    nv2z = (uz * uz + 0.5 * αz * αz) * c000 + sqrt2 * uz * αz * c001 + (αz * αz * inv_sqrt2) * c002
+                    nvxy = ux * uy * c000 + (ux * αy * inv_sqrt2) * c010 + (uy * αx * inv_sqrt2) * c100 + 0.5 * αx * αy * c110
+                    nvxz = ux * uz * c000 + (ux * αz * inv_sqrt2) * c001 + (uz * αx * inv_sqrt2) * c100 + 0.5 * αx * αz * c101
+                    nvyz = uy * uz * c000 + (uy * αz * inv_sqrt2) * c001 + (uz * αy * inv_sqrt2) * c010 + 0.5 * αy * αz * c011
+
+                    rho_arr[ig, jg, kg, s] += m_vol * c000
+                    mx_a[ig, jg, kg, s] += m_vol * nvx
+                    my_a[ig, jg, kg, s] += m_vol * nvy
+                    mz_a[ig, jg, kg, s] += m_vol * nvz
+                    pxx_a[ig, jg, kg, s] += m_vol * nv2x
+                    pyy_a[ig, jg, kg, s] += m_vol * nv2y
+                    pzz_a[ig, jg, kg, s] += m_vol * nv2z
+                    pxy_a[ig, jg, kg, s] += m_vol * nvxy
+                    pxz_a[ig, jg, kg, s] += m_vol * nvxz
+                    pyz_a[ig, jg, kg, s] += m_vol * nvyz
+
+                    if pe_mf !== nothing && is_ele
+                        n_s = vol * c000
+                        if n_s > 1.0e-30
+                            ux_s = vol * nvx
+                            uy_s = vol * nvy
+                            uz_s = vol * nvz
+                            tr_p_s = ms * (vol * (nv2x + nv2y + nv2z) - (ux_s * ux_s + uy_s * uy_s + uz_s * uz_s) / n_s)
+                            pe_a[ig, jg, kg, s] += max(0.0, tr_p_s / 3.0)
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    nn = grid.P^ND
+    AMReX.each_fab(rho_mf) do mfi, vbx, rho_arr
+        mx_a = AMReX.array4(mx_mf, mfi)
+        my_a = AMReX.array4(my_mf, mfi)
+        mz_a = AMReX.array4(mz_mf, mfi)
+        pxx_a = AMReX.array4(pxx_mf, mfi)
+        pyy_a = AMReX.array4(pyy_mf, mfi)
+        pzz_a = AMReX.array4(pzz_mf, mfi)
+        pxy_a = AMReX.array4(pxy_mf, mfi)
+        pxz_a = AMReX.array4(pxz_mf, mfi)
+        pyz_a = AMReX.array4(pyz_mf, mfi)
+        rx, ry, rz = AMReX.bounds(vbx)
+        @inbounds for k in rz, j in ry, i in rx, s in 1:nn
+            rho = max(rho_arr[i, j, k, s], 1.0e-30)
+            inv_r = inv(rho)
+            mx = mx_a[i, j, k, s]
+            my = my_a[i, j, k, s]
+            mz = mz_a[i, j, k, s]
+            pxx_a[i, j, k, s] -= mx * mx * inv_r
+            pyy_a[i, j, k, s] -= my * my * inv_r
+            pzz_a[i, j, k, s] -= mz * mz * inv_r
+            pxy_a[i, j, k, s] -= mx * my * inv_r
+            pxz_a[i, j, k, s] -= mx * mz * inv_r
+            pyz_a[i, j, k, s] -= my * mz * inv_r
+        end
+    end
+    return nothing
+end
+
 # ------------------------------------------------------------------------------
 # Pure-Julia nodal GLL Maxwell DG FAB loop (shared by runtime & PrecompileTools)
 # ------------------------------------------------------------------------------
@@ -354,7 +501,7 @@ end
 
 """
     maxwell_rhs!(fields::MaxwellFields{ND}, grid::HermiteGrid{ND}, basis::GLLBasis{P, Float64};
-                 flux=:central, wpe_wce=1.0, bc_type=:outflow)
+                 flux=:central, wpe_wce=1.0, bc_type=:outflow, ext_em_bc_cb=nothing)
 
 Compute the semi-discrete nodal GLL DG right-hand side for Maxwell's equations
 into `fields.rhs_Ex..Bz`, using `:central` (`τ = 0`, energy-conserving) or
@@ -367,10 +514,11 @@ function maxwell_rhs!(
         flux::Symbol = :central,
         wpe_wce::Float64 = 1.0,
         bc_type::Symbol = :outflow,
+        ext_em_bc_cb = nothing,
     ) where {ND, P}
     tau = flux === :central ? 0.0 : (flux === :upwind ? 1.0 : throw(ArgumentError("Unsupported Maxwell flux :$flux (use :central or :upwind)")))
-    fill_em_ghosts!(fields, grid; bc_type = bc_type)
-    inv_dx = AMReX.inv_cell_sizes(grid, 0)
+    fill_em_ghosts!(fields, grid; bc_type = bc_type, ext_em_bc_cb = ext_em_bc_cb)
+    inv_dx = AMReX.inv_cell_sizes(grid, grid.coupling_level)
     D = basis.D
     w1_inv = basis.w_inv[1]
     wP_inv = basis.w_inv[P]

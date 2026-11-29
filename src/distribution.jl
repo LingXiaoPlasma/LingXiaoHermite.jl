@@ -49,6 +49,15 @@ struct _FaceCopyDesc
     src_t2::UnitRange{Int}
 end
 
+# Boundary face descriptor on uncovered physical or coarse-fine patch boundaries
+struct _UncoveredFace
+    patch_idx::Int
+    axis::Int
+    is_hi::Bool
+    t1::Int
+    t2::Int
+end
+
 """
     SpeciesState{ND, FT}
 
@@ -63,6 +72,7 @@ struct SpeciesState{ND, FT <: AbstractFloat}
     chunk_h::Int
     trace_mf::AMReX.JlMultiFabAllocated
     local_copies::Vector{_FaceCopyDesc}
+    uncovered_faces::Vector{_UncoveredFace}
 end
 
 function _build_local_face_copies(patches::Vector{SpeciesPatch{ND, FT}}, grid::HermiteGrid{ND}) where {ND, FT}
@@ -124,8 +134,8 @@ function SpeciesState(
     nh = Mx * My * Mz
     ch = min(nh, max(1, chunk_h))
 
-    ba = AMReX.box_array(grid, 0)
-    dm = AMReX.dist_map(grid, 0)
+    ba = AMReX.box_array(grid, grid.coupling_level)
+    dm = AMReX.dist_map(grid, grid.coupling_level)
     # 2 faces (lo, hi) * nf face nodes * ch Hermite modes per chunk
     trace_mf = AMReX.MultiFab(ba, dm, 2 * nf * ch, 1)
     AMReX.set_val!(trace_mf, 0.0)
@@ -157,7 +167,61 @@ function SpeciesState(
     end
 
     local_copies = _build_local_face_copies(patches, grid)
-    return SpeciesState{ND, FT}(species, patches, pmap, ch, trace_mf, local_copies)
+    geom = AMReX.geometry(grid, grid.coupling_level)
+    uncovered = _build_uncovered_faces(patches, pmap, ba, dm, geom)
+    return SpeciesState{ND, FT}(species, patches, pmap, ch, trace_mf, local_copies, uncovered)
+end
+
+function _build_uncovered_faces(
+        patches::Vector{SpeciesPatch{ND, FT}},
+        pmap::Dict{Int, Int},
+        ba::AMReX.JlBoxArray,
+        dm::AMReX.JlDistributionMapping,
+        geom::AMReX.JlGeometry,
+    ) where {ND, FT}
+    faces = _UncoveredFace[]
+    cover_mf = AMReX.MultiFab(ba, dm, 1, 1)
+    AMReX.each_fab(cover_mf) do _, vbx, arr
+        @inbounds for k in axes(arr, 3), j in axes(arr, 2), i in axes(arr, 1)
+            arr[i, j, k, 1] = 0.0
+        end
+        rx, ry, rz = AMReX.bounds(vbx)
+        @inbounds for k in rz, j in ry, i in rx
+            arr[i, j, k, 1] = 1.0
+        end
+    end
+    AMReX.fill_boundary!(cover_mf, geom)
+    AMReX.each_fab(cover_mf) do mfi, vbx, arr
+        p_idx = pmap[Int(AMReX.grid_index(mfi))]
+        _ = patches[p_idx]
+        rx, ry, rz = AMReX.bounds(vbx)
+        nx, ny, nz = length(rx), length(ry), length(rz)
+        @inbounds begin
+            for t2 in 1:nz, t1 in 1:ny
+                jg = first(ry) + t1 - 1
+                kg = first(rz) + t2 - 1
+                arr[first(rx) - 1, jg, kg, 1] < 0.5 && push!(faces, _UncoveredFace(p_idx, 1, false, t1, t2))
+                arr[last(rx) + 1, jg, kg, 1] < 0.5 && push!(faces, _UncoveredFace(p_idx, 1, true, t1, t2))
+            end
+            if ND >= 2
+                for t2 in 1:nz, t1 in 1:nx
+                    ig = first(rx) + t1 - 1
+                    kg = first(rz) + t2 - 1
+                    arr[ig, first(ry) - 1, kg, 1] < 0.5 && push!(faces, _UncoveredFace(p_idx, 2, false, t1, t2))
+                    arr[ig, last(ry) + 1, kg, 1] < 0.5 && push!(faces, _UncoveredFace(p_idx, 2, true, t1, t2))
+                end
+            end
+            if ND == 3
+                for t2 in 1:ny, t1 in 1:nx
+                    ig = first(rx) + t1 - 1
+                    jg = first(ry) + t2 - 1
+                    arr[ig, jg, first(rz) - 1, 1] < 0.5 && push!(faces, _UncoveredFace(p_idx, 3, false, t1, t2))
+                    arr[ig, jg, last(rz) + 1, 1] < 0.5 && push!(faces, _UncoveredFace(p_idx, 3, true, t1, t2))
+                end
+            end
+        end
+    end
+    return faces
 end
 
 # Face node index mapping: given spatial axis `ax`, side `side ∈ {1, P}`, and
@@ -389,16 +453,18 @@ function _exchange_local_face_traces!(
 end
 
 """
-    exchange_face_traces!(state::SpeciesState{ND, FT}, grid::HermiteGrid{ND}; bc_type=:outflow)
+    exchange_face_traces!(state::SpeciesState{ND, FT}, grid::HermiteGrid{ND}; bc_type=:outflow, ext_trace_bc_cb=nothing)
 
 Exchange boundary face traces of `state` across AMReX patches, periodic wraps,
 and MPI ranks using `AMReX.fill_boundary!` on the chunked face-trace `MultiFab`,
-then apply non-periodic physical domain boundary conditions (`:outflow` or `:reflect`).
+then apply non-periodic physical domain boundary conditions (`:outflow`, `:reflect`,
+or an external coupling callback `ext_trace_bc_cb(state, grid)`).
 """
 function exchange_face_traces!(
         state::SpeciesState{ND, FT},
         grid::HermiteGrid{ND};
         bc_type::Symbol = :outflow,
+        ext_trace_bc_cb = nothing,
     ) where {ND, FT <: AbstractFloat}
     P = grid.P
     nf = ND == 1 ? 1 : P^(ND - 1)
@@ -411,7 +477,7 @@ function exchange_face_traces!(
         _exchange_local_face_traces!(state, P, nf, nh)
     else
         ch = state.chunk_h
-        geom = AMReX.geometry(grid, 0)
+        geom = AMReX.geometry(grid, grid.coupling_level)
         mf = state.trace_mf
         for ax in 1:ND
             c0 = 1
@@ -425,8 +491,10 @@ function exchange_face_traces!(
         end
     end
 
-    # 4. Non-periodic physical domain boundary conditions
-    if !all(per)
+    # 4. External coupling boundary callback or non-periodic physical domain BCs
+    if ext_trace_bc_cb !== nothing
+        ext_trace_bc_cb(state, grid)
+    elseif !all(per)
         drx, dry, drz = grid.dom_bounds
         xlo, xhi = first(drx), last(drx)
         ylo, yhi = first(dry), last(dry)

@@ -9,12 +9,12 @@ Top-level simulation container for `LingXiaoHermite`, bundling the AMReX-backed
 `HermiteGrid`, `GLLBasis`, `MaxwellFields`, per-species `SpeciesState`s,
 time-stepping parameters, and `TimerOutput`.
 """
-mutable struct HermiteSimulation{ND, FT <: AbstractFloat, P, M, M64} <: AbstractPlasmaSimulation
+mutable struct HermiteSimulation{ND, FT <: AbstractFloat, P, M, M64, U <: AbstractUnitSystem} <: AbstractPlasmaSimulation
     const grid::HermiteGrid{ND}
     const basis::GLLBasis{P, FT, M}
     const basis_f64::GLLBasis{P, Float64, M64}
-    const fields::MaxwellFields{ND}
-    const species_states::Vector{SpeciesState{ND, FT}}
+    fields::MaxwellFields{ND}
+    species_states::Vector{SpeciesState{ND, FT}}
     t::Float64
     step::Int
     dt::Float64
@@ -26,8 +26,46 @@ mutable struct HermiteSimulation{ND, FT <: AbstractFloat, P, M, M64} <: Abstract
     adaptive_dt::Bool
     rtol::Float64
     atol::Float64
+    const chunk_h::Int
+    const units::U
     const rk_cache::RKStageCache{FT}
     const timer::TimerOutput
+end
+
+function HermiteSimulation(
+        grid::HermiteGrid{ND};
+        species::Vector{HermiteSpecies{FT}},
+        wpe_wce::Real = 1.0,
+        cfl::Real = 0.4,
+        stepper::Symbol = :bs32,
+        maxwell_flux::Symbol = :central,
+        bc_type::Symbol = :outflow,
+        adaptive_dt::Bool = false,
+        rtol::Real = 1.0e-5,
+        atol::Real = 1.0e-8,
+        chunk_h::Int = 64,
+        units::AbstractUnitSystem = NormalizedUnits(),
+    ) where {ND, FT <: AbstractFloat}
+    stepper in (:ssprk3, :bs32, :rk4, :rkf45) ||
+        throw(ArgumentError("Unsupported stepper :$stepper (use :ssprk3, :bs32, :rk4, or :rkf45)"))
+    maxwell_flux in (:central, :upwind) ||
+        throw(ArgumentError("Unsupported maxwell_flux :$maxwell_flux (use :central or :upwind)"))
+    !isempty(species) || throw(ArgumentError("At least one HermiteSpecies is required"))
+
+    P = grid.P
+    basis = gll_basis(Val(P), FT)
+    basis_f64 = gll_basis(Val(P), Float64)
+    fields = MaxwellFields(grid)
+    states = [SpeciesState(grid, sp; chunk_h = chunk_h) for sp in species]
+
+    sim = HermiteSimulation{ND, FT, P, typeof(basis.D), typeof(basis_f64.D), typeof(units)}(
+        grid, basis, basis_f64, fields, states,
+        0.0, 0, 0.0, Float64(cfl), Float64(wpe_wce),
+        stepper, maxwell_flux, bc_type, adaptive_dt,
+        Float64(rtol), Float64(atol), chunk_h, units, RKStageCache{FT}(), TimerOutput(),
+    )
+    sim.dt = compute_cfl_dt(sim)
+    return sim
 end
 
 function HermiteSimulation(;
@@ -51,13 +89,8 @@ function HermiteSimulation(;
         rtol::Real = 1.0e-5,
         atol::Real = 1.0e-8,
         chunk_h::Int = 64,
+        units::AbstractUnitSystem = NormalizedUnits(),
     ) where {FT <: AbstractFloat}
-    stepper in (:ssprk3, :bs32, :rk4, :rkf45) ||
-        throw(ArgumentError("Unsupported stepper :$stepper (use :ssprk3, :bs32, :rk4, or :rkf45)"))
-    maxwell_flux in (:central, :upwind) ||
-        throw(ArgumentError("Unsupported maxwell_flux :$maxwell_flux (use :central or :upwind)"))
-    !isempty(species) || throw(ArgumentError("At least one HermiteSpecies is required"))
-
     nc = N_cells isa Int ? ntuple(_ -> N_cells, Val(dim)) : N_cells
     xb = (x_bounds isa Tuple{Real, Real}) ? ntuple(_ -> x_bounds, Val(dim)) : x_bounds
     per = if periodic === nothing
@@ -72,36 +105,53 @@ function HermiteSimulation(;
         nc, xb;
         P = P, is_periodic = per, max_level = 0, max_grid_size = max_grid_size,
     )
-    basis = gll_basis(Val(P), FT)
-    basis_f64 = gll_basis(Val(P), Float64)
-    fields = MaxwellFields(grid)
-    states = [SpeciesState(grid, sp; chunk_h = chunk_h) for sp in species]
-
-    sim = HermiteSimulation{dim, FT, P, typeof(basis.D), typeof(basis_f64.D)}(
-        grid, basis, basis_f64, fields, states,
-        0.0, 0, 0.0, Float64(cfl), Float64(wpe_wce),
-        stepper, maxwell_flux, bc_type, adaptive_dt,
-        Float64(rtol), Float64(atol), RKStageCache{FT}(), TimerOutput(),
+    return HermiteSimulation(
+        grid;
+        species = species, wpe_wce = wpe_wce, cfl = cfl,
+        stepper = stepper, maxwell_flux = maxwell_flux, bc_type = bc_type,
+        adaptive_dt = adaptive_dt, rtol = rtol, atol = atol,
+        chunk_h = chunk_h, units = units,
     )
-    sim.dt = compute_cfl_dt(sim)
+end
+
+LingXiaoBase.units(sim::HermiteSimulation) = sim.units
+
+function LingXiaoBase.reallocate_fields!(sim::HermiteSimulation)
+    grid = sim.grid
+    grid.geoms = cache_level_geometries(grid.amr)
+    fin_lev = Int(AMReX.finest_level(grid.amr))
+    grid.coupling_level = min(grid.coupling_level, fin_lev)
+    geom = grid.geoms[grid.coupling_level + 1]
+    grid.dom_bounds = AMReX.bounds(AMReX.domain(geom))
+    grid.n_cells = (length(grid.dom_bounds[1]), length(grid.dom_bounds[2]), length(grid.dom_bounds[3]))
+    sim.fields = MaxwellFields(grid)
+    sim.species_states = [SpeciesState(grid, st.species; chunk_h = sim.chunk_h) for st in sim.species_states]
+    empty!(sim.rk_cache.k_em)
+    empty!(sim.rk_cache.k_sp)
     return sim
 end
 
 """
-    step!(sim::HermiteSimulation; dt = nothing) -> Float64
+    step!(sim::HermiteSimulation; dt = nothing, ext_em_bc_cb = nothing, ext_trace_bc_cb = nothing, rhs_post_cb = nothing) -> Float64
 
 Advance `sim` by a single time step using `sim.stepper`.
 """
-function LingXiaoBase.step!(sim::HermiteSimulation; dt::Union{Nothing, Real} = nothing)::Float64
+function LingXiaoBase.step!(
+        sim::HermiteSimulation;
+        dt::Union{Nothing, Real} = nothing,
+        ext_em_bc_cb = nothing,
+        ext_trace_bc_cb = nothing,
+        rhs_post_cb = nothing,
+    )::Float64
     dt_use = dt === nothing ? (sim.dt > 0.0 ? sim.dt : compute_cfl_dt(sim)) : Float64(dt)
     if sim.stepper === :ssprk3
-        dt_next = ssprk3_step!(sim, dt_use)
+        dt_next = ssprk3_step!(sim, dt_use; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb)
     elseif sim.stepper === :bs32
-        dt_next = bs32_step!(sim, dt_use; adaptive = sim.adaptive_dt, rtol = sim.rtol, atol = sim.atol)
+        dt_next = bs32_step!(sim, dt_use; adaptive = sim.adaptive_dt, rtol = sim.rtol, atol = sim.atol, ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb)
     elseif sim.stepper === :rk4
-        dt_next = rk4_step!(sim, dt_use)
+        dt_next = rk4_step!(sim, dt_use; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb)
     elseif sim.stepper === :rkf45
-        dt_next = rkf45_step!(sim, dt_use)
+        dt_next = rkf45_step!(sim, dt_use; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb)
     else
         throw(ArgumentError("Unsupported stepper :$(sim.stepper)"))
     end
@@ -203,7 +253,7 @@ function init_fields!(
         Bx = 0.0, By = 0.0, Bz = 0.0,
     ) where {ND, FT, P}
     grid = sim.grid
-    dx = AMReX.cell_sizes(grid, 0)
+    dx = AMReX.cell_sizes(grid, grid.coupling_level)
     ξ = sim.basis_f64.ξ
     _init_single_field!(sim.fields.Ex, Ex, grid, ξ, dx)
     _init_single_field!(sim.fields.Ey, Ey, grid, ξ, dx)
@@ -277,7 +327,7 @@ function init_maxwellian!(
         vTx = nothing, vTy = nothing, vTz = nothing,
     ) where {ND, FT, P}
     grid = sim.grid
-    dx = AMReX.cell_sizes(grid, 0)
+    dx = AMReX.cell_sizes(grid, grid.coupling_level)
     ξ = sim.basis_f64.ξ
     st = sim.species_states[species_idx]
     sp = st.species
@@ -377,7 +427,7 @@ function init_whistler_1d3v!(;
     # to excite right-hand circularly polarized electromagnetic Whistler modes along x.
     # J_y^e = q_e * α_x α_y α_z * (α_y / √2) * C_{0,1,0}^e
     st_e = sim.species_states[1]
-    dx = AMReX.cell_sizes(sim.grid, 0)
+    dx = AMReX.cell_sizes(sim.grid, sim.grid.coupling_level)
     ξ = sim.basis_f64.ξ
     c010_amp = Float64(eps_j) * sqrt(2.0) / (Float64(sp_e.q) * αe[1] * αe[2] * αe[2] * αe[3])
     for patch in st_e.patches

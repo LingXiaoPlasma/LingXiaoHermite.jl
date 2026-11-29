@@ -212,7 +212,13 @@ function _maxwellian_1d_coeff(ζ::Int, V::Float64, vT::Float64, u::Float64, α::
     return c1
 end
 
-function _fill_maxwellian_1d_coeffs!(
+"""
+    fill_maxwellian_1d_coeffs!(out::AbstractVector{Float64}, M::Int, V::Float64, vT::Float64, u::Float64, α::Float64)
+
+Fill `out[1:M]` with 1D AW Hermite expansion coefficients `C_k` (`k = 0:(M-1)`)
+for a Maxwellian with bulk velocity `V`, thermal velocity `vT`, shift `u`, and scale `α`.
+"""
+function fill_maxwellian_1d_coeffs!(
         out::AbstractVector{Float64},
         M::Int,
         V::Float64,
@@ -236,6 +242,8 @@ function _fill_maxwellian_1d_coeffs!(
     end
     return out
 end
+
+const _fill_maxwellian_1d_coeffs! = fill_maxwellian_1d_coeffs!
 
 """
     maxwellian_hermite_coeff(n, m, p, density, V, vT, u, alpha) -> Float64
