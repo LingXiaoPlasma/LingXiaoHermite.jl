@@ -17,7 +17,7 @@ using AMReX: AMReX, build_amrcore, cache_level_geometries, n_levels
 using JLD2: JLD2
 using LinearAlgebra: Diagonal, SymTridiagonal, eigen
 using LingXiaoBase: @_cpu_batch, AbstractAMReXGrid, AbstractCallback, AbstractPlasmaSimulation,
-    AbstractPlasmaSpecies, AbstractTimedObject, AbstractUnitSystem, GLLBasis,
+    AbstractPlasmaSpecies, AbstractTimedObject, AbstractUnitSystem, Bit, GLLBasis,
     LingXiaoBase, NormalizedUnits, cell_node_coord, gll_basis, ndim_spatial, node_index_1d,
     node_index_2d, node_index_3d, reallocate_fields!, spatial_node_weights, step!,
     total_spatial_cells, units

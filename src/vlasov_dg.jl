@@ -560,13 +560,67 @@ function _vlasov_patch_rhs!(
     return nothing
 end
 
+function _mask_vlasov_patch_rhs!(
+        R::Array{FT, 7},
+        active_mask::AMReX.JliMultiFab,
+        mfi,
+        rx::UnitRange{Int},
+        ry::UnitRange{Int},
+        rz::UnitRange{Int},
+    ) where {FT <: AbstractFloat}
+    cs_a = AMReX.iarray4(active_mask, mfi)
+    Mx, My, Mz, nn = size(R, 1), size(R, 2), size(R, 3), size(R, 4)
+    ix0, jy0, kz0 = first(rx) - 1, first(ry) - 1, first(rz) - 1
+    @inbounds for k in rz, j in ry, i in rx
+        st_val = cs_a[i, j, k, 1]
+        if !Bit.is_kinetic_active(st_val) && !Bit.is_kinetic_buffer(st_val)
+            ix = i - ix0
+            jy = j - jy0
+            kz = k - kz0
+            for s in 1:nn, p in 1:Mz, m in 1:My, n in 1:Mx
+                R[n, m, p, s, ix, jy, kz] = zero(FT)
+            end
+        end
+    end
+    return nothing
+end
+
+function _mask_em_rhs!(fields::MaxwellFields, active_mask::AMReX.JliMultiFab)
+    nn = fields.n_nodes
+    AMReX.each_fab(fields.rhs_Ex) do mfi, vbx, rex
+        rey = AMReX.array4(fields.rhs_Ey, mfi)
+        rez = AMReX.array4(fields.rhs_Ez, mfi)
+        rbx = AMReX.array4(fields.rhs_Bx, mfi)
+        rby = AMReX.array4(fields.rhs_By, mfi)
+        rbz = AMReX.array4(fields.rhs_Bz, mfi)
+        cs_a = AMReX.iarray4(active_mask, mfi)
+        rx, ry, rz = AMReX.bounds(vbx)
+        @inbounds for k in rz, j in ry, i in rx
+            st_val = cs_a[i, j, k, 1]
+            if !Bit.is_kinetic_active(st_val) && !Bit.is_kinetic_buffer(st_val)
+                for s in 1:nn
+                    rex[i, j, k, s] = 0.0
+                    rey[i, j, k, s] = 0.0
+                    rez[i, j, k, s] = 0.0
+                    rbx[i, j, k, s] = 0.0
+                    rby[i, j, k, s] = 0.0
+                    rbz[i, j, k, s] = 0.0
+                end
+            end
+        end
+    end
+    return nothing
+end
+
 """
     vlasov_rhs!(state::SpeciesState{ND, FT}, fields::MaxwellFields{ND},
                 grid::HermiteGrid{ND}, basis::GLLBasis{P, FT};
-                wpe_wce=1.0, bc_type=:outflow)
+                wpe_wce=1.0, bc_type=:outflow, active_mask=nothing)
 
 Evaluate the full semi-discrete AW Hermite-DG Vlasov right-hand side for a
-single species into `patch.rhs` for every patch in `state`.
+single species into `patch.rhs` for every patch in `state`. When `active_mask`
+is provided, cells where `!Bit.is_kinetic_active(st) && !Bit.is_kinetic_buffer(st)`
+have their RHS zeroed.
 """
 function vlasov_rhs!(
         state::SpeciesState{ND, FT},
@@ -576,6 +630,7 @@ function vlasov_rhs!(
         wpe_wce::Float64 = 1.0,
         bc_type::Symbol = :outflow,
         ext_trace_bc_cb = nothing,
+        active_mask::Union{Nothing, AMReX.JliMultiFab} = nothing,
     ) where {ND, FT <: AbstractFloat, P}
     exchange_face_traces!(state, grid; bc_type = bc_type, ext_trace_bc_cb = ext_trace_bc_cb)
     inv_dx = AMReX.inv_cell_sizes(grid, grid.coupling_level)
@@ -595,21 +650,27 @@ function vlasov_rhs!(
             patch, sp, basis, inv_dx, wpe_wce,
             Val(ND), Val(P),
         )
+        if active_mask !== nothing
+            _mask_vlasov_patch_rhs!(patch.rhs, active_mask, mfi, patch.rx, patch.ry, patch.rz)
+        end
     end
     return nothing
 end
 
 """
-    compute_rhs!(sim)
+    compute_rhs!(sim; active_mask=nothing, ...)
 
 Evaluate the coupled semi-discrete Vlasov-Maxwell right-hand side for all
-species and electromagnetic fields in `sim`.
+species and electromagnetic fields in `sim`. When `active_mask` is provided,
+cells outside kinetic active and buffer regions have their species and EM RHS
+zeroed so masked exterior cells stay frozen.
 """
 function compute_rhs!(
         sim;
         ext_em_bc_cb = nothing,
         ext_trace_bc_cb = nothing,
         rhs_post_cb = nothing,
+        active_mask::Union{Nothing, AMReX.JliMultiFab} = nothing,
     )
     @timeit sim.timer "compute_moments" compute_moments!(sim.fields, sim.species_states, sim.grid)
     @timeit sim.timer "maxwell_rhs" maxwell_rhs!(
@@ -617,11 +678,15 @@ function compute_rhs!(
         flux = sim.maxwell_flux, wpe_wce = sim.wpe_wce, bc_type = sim.bc_type,
         ext_em_bc_cb = ext_em_bc_cb,
     )
+    if active_mask !== nothing
+        _mask_em_rhs!(sim.fields, active_mask)
+    end
     @timeit sim.timer "vlasov_rhs" for st in sim.species_states
         vlasov_rhs!(
             st, sim.fields, sim.grid, sim.basis;
             wpe_wce = sim.wpe_wce, bc_type = sim.bc_type,
             ext_trace_bc_cb = ext_trace_bc_cb,
+            active_mask = active_mask,
         )
     end
     rhs_post_cb !== nothing && rhs_post_cb(sim)

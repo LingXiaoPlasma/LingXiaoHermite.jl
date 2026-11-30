@@ -228,19 +228,20 @@ function ssprk3_step!(
         ext_em_bc_cb = nothing,
         ext_trace_bc_cb = nothing,
         rhs_post_cb = nothing,
+        active_mask::Union{Nothing, AMReX.JliMultiFab} = nothing,
     )
     _save_base_state!(sim)
 
     # Stage 1: U^(1) = U^n + dt * F(U^n)
-    compute_rhs!(sim; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb)
+    compute_rhs!(sim; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb, active_mask = active_mask)
     _stage_combine!(sim, 1.0, 0.0, dt)
 
     # Stage 2: U^(2) = 3/4 U^n + 1/4 U^(1) + 1/4 dt * F(U^(1))
-    compute_rhs!(sim; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb)
+    compute_rhs!(sim; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb, active_mask = active_mask)
     _stage_combine!(sim, 0.75, 0.25, 0.25 * dt)
 
     # Stage 3: U^(n+1) = 1/3 U^n + 2/3 U^(2) + 2/3 dt * F(U^(2))
-    compute_rhs!(sim; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb)
+    compute_rhs!(sim; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb, active_mask = active_mask)
     _stage_combine!(sim, 1.0 / 3.0, 2.0 / 3.0, (2.0 / 3.0) * dt)
 
     sim.rk_cache.fsal_valid[] = false
@@ -282,8 +283,9 @@ end
         ext_em_bc_cb = nothing,
         ext_trace_bc_cb = nothing,
         rhs_post_cb = nothing,
+        active_mask::Union{Nothing, AMReX.JliMultiFab} = nothing,
     )::Float64
-    compute_rhs!(sim; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb)
+    compute_rhs!(sim; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb, active_mask = active_mask)
     rhs_em = _em_rhs_tuple(sim.fields)
     em = _em_tuple(sim.fields)
     em0 = _em0_tuple(sim.fields)
@@ -437,17 +439,18 @@ function bs32_step!(
         ext_em_bc_cb = nothing,
         ext_trace_bc_cb = nothing,
         rhs_post_cb = nothing,
+        active_mask::Union{Nothing, AMReX.JliMultiFab} = nothing,
     )::Float64
     k_em, k_sp = _ensure_rk_stages!(sim, 3)
     k1_em, k2_em, k3_em = k_em[1], k_em[2], k_em[3]
     k1_sp, k2_sp, k3_sp = k_sp[1], k_sp[2], k_sp[3]
     cache = sim.rk_cache
-    no_cbs = ext_em_bc_cb === nothing && ext_trace_bc_cb === nothing && rhs_post_cb === nothing
+    no_cbs = ext_em_bc_cb === nothing && ext_trace_bc_cb === nothing && rhs_post_cb === nothing && active_mask === nothing
     can_fsal = adaptive && no_cbs && cache.fsal_valid[] && cache.fsal_step[] == sim.step && cache.fsal_t[] == sim.t
 
     _save_base_state!(sim)
     if !can_fsal
-        compute_rhs!(sim; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb)
+        compute_rhs!(sim; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb, active_mask = active_mask)
         _copy_rhs_to_stage!(k1_em, k1_sp, sim)
     end
 
@@ -455,12 +458,12 @@ function bs32_step!(
     while true
         # Stage 2: U2 = U0 + (1/2) dt * k1
         _set_from_stages!(sim, dt_try, (0.5,), (k1_em,), (k1_sp,))
-        compute_rhs!(sim; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb)
+        compute_rhs!(sim; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb, active_mask = active_mask)
         _copy_rhs_to_stage!(k2_em, k2_sp, sim)
 
         # Stage 3: U3 = U0 + (3/4) dt * k2
         _set_from_stages!(sim, dt_try, (0.75,), (k2_em,), (k2_sp,))
-        compute_rhs!(sim; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb)
+        compute_rhs!(sim; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb, active_mask = active_mask)
         _copy_rhs_to_stage!(k3_em, k3_sp, sim)
 
         # 3rd-order solution: U_new = U0 + dt * (2/9 k1 + 1/3 k2 + 4/9 k3)
@@ -482,6 +485,7 @@ function bs32_step!(
             sim, dt_try, rtol, atol,
             k1_em, k2_em, k3_em, k1_sp, k2_sp, k3_sp;
             ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb,
+            active_mask = active_mask,
         )
 
         if err_norm <= 1.0 || dt_try <= 1.0e-12
@@ -516,6 +520,7 @@ function rk4_step!(
         ext_em_bc_cb = nothing,
         ext_trace_bc_cb = nothing,
         rhs_post_cb = nothing,
+        active_mask::Union{Nothing, AMReX.JliMultiFab} = nothing,
     )
     k_em, k_sp = _ensure_rk_stages!(sim, 4)
     k1_em, k2_em, k3_em, k4_em = k_em[1], k_em[2], k_em[3], k_em[4]
@@ -523,19 +528,19 @@ function rk4_step!(
 
     _save_base_state!(sim)
 
-    compute_rhs!(sim; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb)
+    compute_rhs!(sim; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb, active_mask = active_mask)
     _copy_rhs_to_stage!(k1_em, k1_sp, sim)
 
     _set_from_stages!(sim, dt, (0.5,), (k1_em,), (k1_sp,))
-    compute_rhs!(sim; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb)
+    compute_rhs!(sim; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb, active_mask = active_mask)
     _copy_rhs_to_stage!(k2_em, k2_sp, sim)
 
     _set_from_stages!(sim, dt, (0.5,), (k2_em,), (k2_sp,))
-    compute_rhs!(sim; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb)
+    compute_rhs!(sim; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb, active_mask = active_mask)
     _copy_rhs_to_stage!(k3_em, k3_sp, sim)
 
     _set_from_stages!(sim, dt, (1.0,), (k3_em,), (k3_sp,))
-    compute_rhs!(sim; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb)
+    compute_rhs!(sim; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb, active_mask = active_mask)
     _copy_rhs_to_stage!(k4_em, k4_sp, sim)
 
     _set_from_stages!(
@@ -564,6 +569,7 @@ function rkf45_step!(
         ext_em_bc_cb = nothing,
         ext_trace_bc_cb = nothing,
         rhs_post_cb = nothing,
+        active_mask::Union{Nothing, AMReX.JliMultiFab} = nothing,
     )::Float64
     k_em, k_sp = _ensure_rk_stages!(sim, 6)
     k1_em, k2_em, k3_em, k4_em, k5_em, k6_em = k_em[1], k_em[2], k_em[3], k_em[4], k_em[5], k_em[6]
@@ -572,38 +578,38 @@ function rkf45_step!(
 
     _save_base_state!(sim)
 
-    compute_rhs!(sim; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb)
+    compute_rhs!(sim; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb, active_mask = active_mask)
     _copy_rhs_to_stage!(k1_em, k1_sp, sim)
 
     dt_try = dt
     while true
         _set_from_stages!(sim, dt_try, (1.0 / 4.0,), (k1_em,), (k1_sp,))
-        compute_rhs!(sim; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb)
+        compute_rhs!(sim; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb, active_mask = active_mask)
         _copy_rhs_to_stage!(k2_em, k2_sp, sim)
 
         _set_from_stages!(sim, dt_try, (3.0 / 32.0, 9.0 / 32.0), (k1_em, k2_em), (k1_sp, k2_sp))
-        compute_rhs!(sim; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb)
+        compute_rhs!(sim; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb, active_mask = active_mask)
         _copy_rhs_to_stage!(k3_em, k3_sp, sim)
 
         _set_from_stages!(
             sim, dt_try, (1932.0 / 2197.0, -7200.0 / 2197.0, 7296.0 / 2197.0),
             (k1_em, k2_em, k3_em), (k1_sp, k2_sp, k3_sp)
         )
-        compute_rhs!(sim; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb)
+        compute_rhs!(sim; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb, active_mask = active_mask)
         _copy_rhs_to_stage!(k4_em, k4_sp, sim)
 
         _set_from_stages!(
             sim, dt_try, (439.0 / 216.0, -8.0, 3680.0 / 513.0, -845.0 / 4104.0),
             (k1_em, k2_em, k3_em, k4_em), (k1_sp, k2_sp, k3_sp, k4_sp)
         )
-        compute_rhs!(sim; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb)
+        compute_rhs!(sim; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb, active_mask = active_mask)
         _copy_rhs_to_stage!(k5_em, k5_sp, sim)
 
         _set_from_stages!(
             sim, dt_try, (-8.0 / 27.0, 2.0, -3544.0 / 2565.0, 1859.0 / 4104.0, -11.0 / 40.0),
             (k1_em, k2_em, k3_em, k4_em, k5_em), (k1_sp, k2_sp, k3_sp, k4_sp, k5_sp)
         )
-        compute_rhs!(sim; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb)
+        compute_rhs!(sim; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb, active_mask = active_mask)
         _copy_rhs_to_stage!(k6_em, k6_sp, sim)
 
         # 5th-order weights: 16/135 k1 + 6656/12825 k3 + 28561/56430 k4 - 9/50 k5 + 2/55 k6

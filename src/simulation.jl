@@ -143,7 +143,7 @@ function LingXiaoBase.reallocate_fields!(sim::HermiteSimulation)
 end
 
 """
-    step!(sim::HermiteSimulation; dt = nothing, ext_em_bc_cb = nothing, ext_trace_bc_cb = nothing, rhs_post_cb = nothing) -> Float64
+    step!(sim::HermiteSimulation; dt = nothing, ext_em_bc_cb = nothing, ext_trace_bc_cb = nothing, rhs_post_cb = nothing, active_mask = nothing) -> Float64
 
 Advance `sim` by a single time step using `sim.stepper`.
 """
@@ -153,16 +153,17 @@ function LingXiaoBase.step!(
         ext_em_bc_cb = nothing,
         ext_trace_bc_cb = nothing,
         rhs_post_cb = nothing,
+        active_mask::Union{Nothing, AMReX.JliMultiFab} = nothing,
     )::Float64
     dt_use = dt === nothing ? (sim.dt > 0.0 ? sim.dt : compute_cfl_dt(sim)) : Float64(dt)
     if sim.stepper === :ssprk3
-        dt_next = ssprk3_step!(sim, dt_use; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb)
+        dt_next = ssprk3_step!(sim, dt_use; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb, active_mask = active_mask)
     elseif sim.stepper === :bs32
-        dt_next = bs32_step!(sim, dt_use; adaptive = sim.adaptive_dt, rtol = sim.rtol, atol = sim.atol, ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb)
+        dt_next = bs32_step!(sim, dt_use; adaptive = sim.adaptive_dt, rtol = sim.rtol, atol = sim.atol, ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb, active_mask = active_mask)
     elseif sim.stepper === :rk4
-        dt_next = rk4_step!(sim, dt_use; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb)
+        dt_next = rk4_step!(sim, dt_use; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb, active_mask = active_mask)
     elseif sim.stepper === :rkf45
-        dt_next = rkf45_step!(sim, dt_use; adaptive = sim.adaptive_dt, rtol = sim.rtol, atol = sim.atol, ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb)
+        dt_next = rkf45_step!(sim, dt_use; adaptive = sim.adaptive_dt, rtol = sim.rtol, atol = sim.atol, ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb, active_mask = active_mask)
     else
         throw(ArgumentError("Unsupported stepper :$(sim.stepper)"))
     end
@@ -173,7 +174,8 @@ end
 """
     run_simulation!(sim::HermiteSimulation, t_end::Real;
                     dt = nothing, callbacks = AbstractCallback[], max_steps = typemax(Int),
-                    ext_em_bc_cb = nothing, ext_trace_bc_cb = nothing, rhs_post_cb = nothing)
+                    ext_em_bc_cb = nothing, ext_trace_bc_cb = nothing, rhs_post_cb = nothing,
+                    active_mask = nothing)
 
 Integrate `sim` from `sim.t` up to `t_end`, invoking any `callbacks` at each step.
 """
@@ -186,6 +188,7 @@ function run_simulation!(
         ext_em_bc_cb = nothing,
         ext_trace_bc_cb = nothing,
         rhs_post_cb = nothing,
+        active_mask::Union{Nothing, AMReX.JliMultiFab} = nothing,
     )
     t_target = Float64(t_end)
     for cb in callbacks
@@ -200,6 +203,7 @@ function run_simulation!(
             ext_em_bc_cb = ext_em_bc_cb,
             ext_trace_bc_cb = ext_trace_bc_cb,
             rhs_post_cb = rhs_post_cb,
+            active_mask = active_mask,
         )
         if dt === nothing && sim.adaptive_dt
             sim.dt = min(dt_next, compute_cfl_dt(sim; cfl = 1.0))
