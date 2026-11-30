@@ -326,6 +326,12 @@ function save_checkpoint(dir::AbstractString, sim)
         )
         LingXiaoIO.write_level_mfs!(d, mf, String(nm); lev = clev)
     end
+    if sim.glm_ch > 0.0
+        LingXiaoIO.write_level_mfs!(d, sim.fields.psi_B, "psi_B"; lev = clev)
+    end
+    if sim.glm_ce > 0.0
+        LingXiaoIO.write_level_mfs!(d, sim.fields.phi_E, "phi_E"; lev = clev)
+    end
 
     if !isempty(sim.species_states)
         st1 = sim.species_states[1]
@@ -377,7 +383,25 @@ function load_checkpoint!(path::AbstractString, sim; restore_hierarchy::Bool = t
             )
             LingXiaoIO.read_level_mfs!(mf, d, String(nm); lev = clev)
         end
-        fill_em_ghosts!(sim.fields, sim.grid)
+        if isdir(joinpath(d, "Level_$(clev)", "psi_B")) || isfile(joinpath(d, "Level_$(clev)", "psi_B_H")) || isdir(joinpath(d, "psi_B"))
+            try
+                LingXiaoIO.read_level_mfs!(sim.fields.psi_B, d, "psi_B"; lev = clev)
+            catch
+                AMReX.set_val!(sim.fields.psi_B, 0.0)
+            end
+        else
+            AMReX.set_val!(sim.fields.psi_B, 0.0)
+        end
+        if isdir(joinpath(d, "Level_$(clev)", "phi_E")) || isfile(joinpath(d, "Level_$(clev)", "phi_E_H")) || isdir(joinpath(d, "phi_E"))
+            try
+                LingXiaoIO.read_level_mfs!(sim.fields.phi_E, d, "phi_E"; lev = clev)
+            catch
+                AMReX.set_val!(sim.fields.phi_E, 0.0)
+            end
+        else
+            AMReX.set_val!(sim.fields.phi_E, 0.0)
+        end
+        fill_em_ghosts!(sim.fields, sim.grid; bc_type = sim.bc_type, glm_B = sim.glm_ch > 0.0, glm_E = sim.glm_ce > 0.0)
 
         if !isempty(sim.species_states)
             st1 = sim.species_states[1]
@@ -556,6 +580,45 @@ function (cb::CheckpointCallback)(sim; force::Bool = false)
     if LingXiaoIO.should_trigger!(cb.schedule, sim.step, sim.t; force = force)
         fname = @sprintf("%s%06d", cb.prefix, sim.step)
         save_checkpoint(fname, sim)
+    end
+    return nothing
+end
+
+"""
+    AdaptiveBasisCallback(interval = 20; delta_u = 0.25, delta_alpha = 0.2,
+                          min_alpha = 1e-6, adapt_u = true, adapt_alpha = true,
+                          schedule = LingXiaoIO.EventSchedule(; dn = interval))
+
+Periodically check global species drift and thermal spreads and conservatively
+remap Hermite basis parameters `(u, alpha)` via [`adapt_hermite_basis!`](@ref).
+"""
+struct AdaptiveBasisCallback <: AbstractCallback
+    schedule::LingXiaoIO.EventSchedule
+    delta_u::Float64
+    delta_alpha::Float64
+    min_alpha::Float64
+    adapt_u::Bool
+    adapt_alpha::Bool
+    function AdaptiveBasisCallback(
+            interval::Int = 20;
+            delta_u::Real = 0.25,
+            delta_alpha::Real = 0.2,
+            min_alpha::Real = 1.0e-6,
+            adapt_u::Bool = true,
+            adapt_alpha::Bool = true,
+            schedule::LingXiaoIO.EventSchedule = LingXiaoIO.EventSchedule(; dn = interval),
+        )
+        return new(schedule, Float64(delta_u), Float64(delta_alpha), Float64(min_alpha), adapt_u, adapt_alpha)
+    end
+end
+
+function (cb::AdaptiveBasisCallback)(sim; force::Bool = false)
+    if !force && LingXiaoIO.should_trigger!(cb.schedule, sim.step, sim.t; force = false)
+        adapt_hermite_basis!(
+            sim;
+            delta_u = cb.delta_u, delta_alpha = cb.delta_alpha,
+            min_alpha = cb.min_alpha, adapt_u = cb.adapt_u, adapt_alpha = cb.adapt_alpha,
+        )
     end
     return nothing
 end

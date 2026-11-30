@@ -60,6 +60,28 @@ try
         @test is_ok
         AMReX.parallel_barrier()
         rank == 0 && rm(vtk_dir; recursive = true, force = true)
+
+        # M3E.1: IMEX-ARS(2,2,2), adaptive (u, alpha) basis remapping, and GLM cleaning on 2 MPI ranks
+        sp_imex = HermiteSpecies(
+            :e; q = -1.0, m = 1.0, Nv = (4, 4, 4), u = (0.0, 0.0, 0.0), alpha = (0.2, 0.2, 0.2),
+            collisions = KoshkarovCubicCollisions(200.0),
+        )
+        sim_m3e1 = HermiteSimulation(;
+            dim = 2, N_cells = (8, 8), x_bounds = ((0.0, 2π), (0.0, 2π)),
+            species = [sp_imex], P = 2, max_grid_size = 4,
+            wpe_wce = 1.0, stepper = :imex_ars222, glm_ch = 2.0, glm_cr = 1.5,
+        )
+        init_fields!(sim_m3e1; Bx = (x, y, z) -> 0.1 * sin(x) * cos(y), Bz = 5.0)
+        init_maxwellian!(sim_m3e1, 1; density = 1.0, Vx = 0.25, Vy = -0.1, Vz = 0.05, vTx = 0.25, vTy = 0.25, vTz = 0.25)
+        dm0 = compute_diagnostics(sim_m3e1)
+        n_rem = adapt_hermite_basis!(sim_m3e1; delta_u = 0.25, delta_alpha = 0.2)
+        @test n_rem == 1
+        for _ in 1:250
+            step!(sim_m3e1; dt = 0.01)
+        end
+        dm1 = compute_diagnostics(sim_m3e1)
+        @test abs(dm1.particle_numbers[1] - dm0.particle_numbers[1]) / dm0.particle_numbers[1] < 1.0e-12
+        @test dm1.divB_l2 < 0.25 * dm0.divB_l2
     end
 finally
     AMReX.amrex_finalize()

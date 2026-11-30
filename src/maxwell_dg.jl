@@ -499,12 +499,227 @@ end
     return nothing
 end
 
+@muladd function _maxwell_glm_fab!(
+        rhs_vx, rhs_vy, rhs_vz, rhs_psi,
+        vx, vy, vz, psi,
+        src,
+        rx::UnitRange{Int}, ry::UnitRange{Int}, rz::UnitRange{Int},
+        D::SMatrix{P, P, Float64},
+        w1_inv::Float64, wP_inv::Float64,
+        inv_dx::NTuple{3, Float64},
+        ch::Float64,
+        gamma::Float64,
+        src_scale::Float64,
+        ::Val{ND}, ::Val{P},
+    ) where {ND, P}
+    nn = P^ND
+    two_inv_dx = 2.0 * inv_dx[1]
+    two_inv_dy = ND >= 2 ? 2.0 * inv_dx[2] : 0.0
+    two_inv_dz = ND == 3 ? 2.0 * inv_dx[3] : 0.0
+
+    # Initialize scalar multiplier RHS: dψ/dt = -ch (∇⋅V - src_scale*src) - γ ψ
+    @inbounds for k in rz, j in ry, i in rx
+        for s in 1:nn
+            s_val = src === nothing ? 0.0 : src_scale * src[i, j, k, s]
+            rhs_psi[i, j, k, s] = ch * s_val - gamma * psi[i, j, k, s]
+        end
+    end
+
+    # ---- Axis x ----
+    c_x_lo = inv_dx[1] * w1_inv
+    c_x_hi = inv_dx[1] * wP_inv
+    @inbounds for k in rz, j in ry, i in rx
+        if ND == 1
+            if P > 1
+                for ax in 1:P
+                    d_vx = 0.0; d_psi = 0.0
+                    for g in 1:P
+                        dg = D[ax, g]
+                        d_vx += dg * vx[i, j, k, g]
+                        d_psi += dg * psi[i, j, k, g]
+                    end
+                    rhs_vx[i, j, k, ax] -= ch * two_inv_dx * d_psi
+                    rhs_psi[i, j, k, ax] -= ch * two_inv_dx * d_vx
+                end
+            end
+            dVx = vx[i + 1, j, k, 1] - vx[i, j, k, P]
+            dPsi = psi[i + 1, j, k, 1] - psi[i, j, k, P]
+            rhs_vx[i, j, k, P] -= c_x_hi * ch * (dPsi - dVx)
+            rhs_psi[i, j, k, P] -= c_x_hi * ch * (dVx - dPsi)
+
+            dVx = vx[i, j, k, 1] - vx[i - 1, j, k, P]
+            dPsi = psi[i, j, k, 1] - psi[i - 1, j, k, P]
+            rhs_vx[i, j, k, 1] -= c_x_lo * ch * (dPsi + dVx)
+            rhs_psi[i, j, k, 1] -= c_x_lo * ch * (dVx + dPsi)
+        elseif ND == 2
+            for ay in 1:P
+                if P > 1
+                    for ax in 1:P
+                        d_vx = 0.0; d_psi = 0.0
+                        for g in 1:P
+                            sg = node_index_2d(g, ay, P)
+                            dg = D[ax, g]
+                            d_vx += dg * vx[i, j, k, sg]
+                            d_psi += dg * psi[i, j, k, sg]
+                        end
+                        s = node_index_2d(ax, ay, P)
+                        rhs_vx[i, j, k, s] -= ch * two_inv_dx * d_psi
+                        rhs_psi[i, j, k, s] -= ch * two_inv_dx * d_vx
+                    end
+                end
+                s1 = node_index_2d(1, ay, P)
+                sP = node_index_2d(P, ay, P)
+                dVx = vx[i + 1, j, k, s1] - vx[i, j, k, sP]
+                dPsi = psi[i + 1, j, k, s1] - psi[i, j, k, sP]
+                rhs_vx[i, j, k, sP] -= c_x_hi * ch * (dPsi - dVx)
+                rhs_psi[i, j, k, sP] -= c_x_hi * ch * (dVx - dPsi)
+
+                dVx = vx[i, j, k, s1] - vx[i - 1, j, k, sP]
+                dPsi = psi[i, j, k, s1] - psi[i - 1, j, k, sP]
+                rhs_vx[i, j, k, s1] -= c_x_lo * ch * (dPsi + dVx)
+                rhs_psi[i, j, k, s1] -= c_x_lo * ch * (dVx + dPsi)
+            end
+        else
+            for az in 1:P, ay in 1:P
+                if P > 1
+                    for ax in 1:P
+                        d_vx = 0.0; d_psi = 0.0
+                        for g in 1:P
+                            sg = node_index_3d(g, ay, az, P)
+                            dg = D[ax, g]
+                            d_vx += dg * vx[i, j, k, sg]
+                            d_psi += dg * psi[i, j, k, sg]
+                        end
+                        s = node_index_3d(ax, ay, az, P)
+                        rhs_vx[i, j, k, s] -= ch * two_inv_dx * d_psi
+                        rhs_psi[i, j, k, s] -= ch * two_inv_dx * d_vx
+                    end
+                end
+                s1 = node_index_3d(1, ay, az, P)
+                sP = node_index_3d(P, ay, az, P)
+                dVx = vx[i + 1, j, k, s1] - vx[i, j, k, sP]
+                dPsi = psi[i + 1, j, k, s1] - psi[i, j, k, sP]
+                rhs_vx[i, j, k, sP] -= c_x_hi * ch * (dPsi - dVx)
+                rhs_psi[i, j, k, sP] -= c_x_hi * ch * (dVx - dPsi)
+
+                dVx = vx[i, j, k, s1] - vx[i - 1, j, k, sP]
+                dPsi = psi[i, j, k, s1] - psi[i - 1, j, k, sP]
+                rhs_vx[i, j, k, s1] -= c_x_lo * ch * (dPsi + dVx)
+                rhs_psi[i, j, k, s1] -= c_x_lo * ch * (dVx + dPsi)
+            end
+        end
+    end
+
+    # ---- Axis y ----
+    if ND >= 2
+        c_y_lo = inv_dx[2] * w1_inv
+        c_y_hi = inv_dx[2] * wP_inv
+        @inbounds for k in rz, j in ry, i in rx
+            if ND == 2
+                for ax in 1:P
+                    if P > 1
+                        for ay in 1:P
+                            d_vy = 0.0; d_psi = 0.0
+                            for g in 1:P
+                                sg = node_index_2d(ax, g, P)
+                                dg = D[ay, g]
+                                d_vy += dg * vy[i, j, k, sg]
+                                d_psi += dg * psi[i, j, k, sg]
+                            end
+                            s = node_index_2d(ax, ay, P)
+                            rhs_vy[i, j, k, s] -= ch * two_inv_dy * d_psi
+                            rhs_psi[i, j, k, s] -= ch * two_inv_dy * d_vy
+                        end
+                    end
+                    s1 = node_index_2d(ax, 1, P)
+                    sP = node_index_2d(ax, P, P)
+                    dVy = vy[i, j + 1, k, s1] - vy[i, j, k, sP]
+                    dPsi = psi[i, j + 1, k, s1] - psi[i, j, k, sP]
+                    rhs_vy[i, j, k, sP] -= c_y_hi * ch * (dPsi - dVy)
+                    rhs_psi[i, j, k, sP] -= c_y_hi * ch * (dVy - dPsi)
+
+                    dVy = vy[i, j, k, s1] - vy[i, j - 1, k, sP]
+                    dPsi = psi[i, j, k, s1] - psi[i, j - 1, k, sP]
+                    rhs_vy[i, j, k, s1] -= c_y_lo * ch * (dPsi + dVy)
+                    rhs_psi[i, j, k, s1] -= c_y_lo * ch * (dVy + dPsi)
+                end
+            else
+                for az in 1:P, ax in 1:P
+                    if P > 1
+                        for ay in 1:P
+                            d_vy = 0.0; d_psi = 0.0
+                            for g in 1:P
+                                sg = node_index_3d(ax, g, az, P)
+                                dg = D[ay, g]
+                                d_vy += dg * vy[i, j, k, sg]
+                                d_psi += dg * psi[i, j, k, sg]
+                            end
+                            s = node_index_3d(ax, ay, az, P)
+                            rhs_vy[i, j, k, s] -= ch * two_inv_dy * d_psi
+                            rhs_psi[i, j, k, s] -= ch * two_inv_dy * d_vy
+                        end
+                    end
+                    s1 = node_index_3d(ax, 1, az, P)
+                    sP = node_index_3d(ax, P, az, P)
+                    dVy = vy[i, j + 1, k, s1] - vy[i, j, k, sP]
+                    dPsi = psi[i, j + 1, k, s1] - psi[i, j, k, sP]
+                    rhs_vy[i, j, k, sP] -= c_y_hi * ch * (dPsi - dVy)
+                    rhs_psi[i, j, k, sP] -= c_y_hi * ch * (dVy - dPsi)
+
+                    dVy = vy[i, j, k, s1] - vy[i, j - 1, k, sP]
+                    dPsi = psi[i, j, k, s1] - psi[i, j - 1, k, sP]
+                    rhs_vy[i, j, k, s1] -= c_y_lo * ch * (dPsi + dVy)
+                    rhs_psi[i, j, k, s1] -= c_y_lo * ch * (dVy + dPsi)
+                end
+            end
+        end
+    end
+
+    # ---- Axis z ----
+    if ND == 3
+        c_z_lo = inv_dx[3] * w1_inv
+        c_z_hi = inv_dx[3] * wP_inv
+        @inbounds for k in rz, j in ry, i in rx
+            for ay in 1:P, ax in 1:P
+                if P > 1
+                    for az in 1:P
+                        d_vz = 0.0; d_psi = 0.0
+                        for g in 1:P
+                            sg = node_index_3d(ax, ay, g, P)
+                            dg = D[az, g]
+                            d_vz += dg * vz[i, j, k, sg]
+                            d_psi += dg * psi[i, j, k, sg]
+                        end
+                        s = node_index_3d(ax, ay, az, P)
+                        rhs_vz[i, j, k, s] -= ch * two_inv_dz * d_psi
+                        rhs_psi[i, j, k, s] -= ch * two_inv_dz * d_vz
+                    end
+                end
+                s1 = node_index_3d(ax, ay, 1, P)
+                sP = node_index_3d(ax, ay, P, P)
+                dVz = vz[i, j, k + 1, s1] - vz[i, j, k, sP]
+                dPsi = psi[i, j, k + 1, s1] - psi[i, j, k, sP]
+                rhs_vz[i, j, k, sP] -= c_z_hi * ch * (dPsi - dVz)
+                rhs_psi[i, j, k, sP] -= c_z_hi * ch * (dVz - dPsi)
+
+                dVz = vz[i, j, k, s1] - vz[i, j, k - 1, sP]
+                dPsi = psi[i, j, k, s1] - psi[i, j, k - 1, sP]
+                rhs_vz[i, j, k, s1] -= c_z_lo * ch * (dPsi + dVz)
+                rhs_psi[i, j, k, s1] -= c_z_lo * ch * (dVz + dPsi)
+            end
+        end
+    end
+    return nothing
+end
+
 """
     maxwell_rhs!(fields::MaxwellFields{ND}, grid::HermiteGrid{ND}, basis::GLLBasis{P, Float64};
-                 flux=:central, wpe_wce=1.0, bc_type=:outflow, ext_em_bc_cb=nothing)
+                 flux=:central, wpe_wce=1.0, bc_type=:outflow, ext_em_bc_cb=nothing,
+                 glm_ch=0.0, glm_cr=0.18, glm_ce=0.0, glm_ce_cr=0.18)
 
 Compute the semi-discrete nodal GLL DG right-hand side for Maxwell's equations
-into `fields.rhs_Ex..Bz`, using `:central` (`τ = 0`, energy-conserving) or
+into `fields.rhs_Ex..Bz` (and `fields.rhs_psi_B` / `fields.rhs_phi_E` when GLM
+divergence cleaning is enabled), using `:central` (`τ = 0`, energy-conserving) or
 `:upwind` (`τ = 1`, characteristic upwind) numerical fluxes.
 """
 function maxwell_rhs!(
@@ -515,13 +730,22 @@ function maxwell_rhs!(
         wpe_wce::Float64 = 1.0,
         bc_type::Symbol = :outflow,
         ext_em_bc_cb = nothing,
+        glm_ch::Float64 = 0.0,
+        glm_cr::Float64 = 0.18,
+        glm_ce::Float64 = 0.0,
+        glm_ce_cr::Float64 = 0.18,
     ) where {ND, P}
     tau = flux === :central ? 0.0 : (flux === :upwind ? 1.0 : throw(ArgumentError("Unsupported Maxwell flux :$flux (use :central or :upwind)")))
-    fill_em_ghosts!(fields, grid; bc_type = bc_type, ext_em_bc_cb = ext_em_bc_cb)
+    use_glm_B = glm_ch > 0.0
+    use_glm_E = glm_ce > 0.0
+    fill_em_ghosts!(fields, grid; bc_type = bc_type, ext_em_bc_cb = ext_em_bc_cb, glm_B = use_glm_B, glm_E = use_glm_E)
     inv_dx = AMReX.inv_cell_sizes(grid, grid.coupling_level)
     D = basis.D
     w1_inv = basis.w_inv[1]
     wP_inv = basis.w_inv[P]
+    dx_min = (use_glm_B || use_glm_E) ? minimum(d -> 1.0 / inv_dx[d], 1:ND) : 1.0
+    gamma_B = use_glm_B ? glm_ch / (glm_cr * dx_min) : 0.0
+    gamma_E = use_glm_E ? glm_ce / (glm_ce_cr * dx_min) : 0.0
 
     AMReX.each_fab(fields.Ex) do mfi, vbx, ex
         ey = AMReX.array4(fields.Ey, mfi)
@@ -546,6 +770,27 @@ function maxwell_rhs!(
             rx, ry, rz, D, w1_inv, wP_inv, inv_dx, wpe_wce, tau,
             Val(ND), Val(P),
         )
+        if use_glm_B
+            psi_B = AMReX.array4(fields.psi_B, mfi)
+            rhs_psi_B = AMReX.array4(fields.rhs_psi_B, mfi)
+            _maxwell_glm_fab!(
+                rhs_bx, rhs_by, rhs_bz, rhs_psi_B,
+                bx, by, bz, psi_B, nothing,
+                rx, ry, rz, D, w1_inv, wP_inv, inv_dx, glm_ch, gamma_B, 0.0,
+                Val(ND), Val(P),
+            )
+        end
+        if use_glm_E
+            phi_E = AMReX.array4(fields.phi_E, mfi)
+            rhs_phi_E = AMReX.array4(fields.rhs_phi_E, mfi)
+            rho = AMReX.array4(fields.rho, mfi)
+            _maxwell_glm_fab!(
+                rhs_ex, rhs_ey, rhs_ez, rhs_phi_E,
+                ex, ey, ez, phi_E, rho,
+                rx, ry, rz, D, w1_inv, wP_inv, inv_dx, glm_ce, gamma_E, wpe_wce,
+                Val(ND), Val(P),
+            )
+        end
     end
     return nothing
 end

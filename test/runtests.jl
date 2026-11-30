@@ -20,6 +20,7 @@ try
         include("test_io.jl")
         include("test_active_mask.jl")
         include("test_performance.jl")
+        include("test_phase3_m3e1.jl")
     end
 finally
     AMReX.amrex_finalize()

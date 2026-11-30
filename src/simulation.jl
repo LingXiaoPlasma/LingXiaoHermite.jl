@@ -26,6 +26,10 @@ mutable struct HermiteSimulation{ND, FT <: AbstractFloat, P, M, M64, U <: Abstra
     adaptive_dt::Bool
     rtol::Float64
     atol::Float64
+    glm_ch::Float64
+    glm_cr::Float64
+    glm_ce::Float64
+    glm_ce_cr::Float64
     const chunk_h::Int
     const units::U
     const rk_cache::RKStageCache{FT}
@@ -43,15 +47,21 @@ function HermiteSimulation(
         adaptive_dt::Bool = false,
         rtol::Real = 1.0e-5,
         atol::Real = 1.0e-8,
+        glm_ch::Real = 0.0,
+        glm_cr::Real = 0.18,
+        glm_ce::Real = 0.0,
+        glm_ce_cr::Real = 0.18,
         chunk_h::Int = 64,
         units::AbstractUnitSystem = NormalizedUnits(),
     ) where {ND, FT <: AbstractFloat}
-    stepper in (:ssprk3, :bs32, :rk4, :rkf45) ||
-        throw(ArgumentError("Unsupported stepper :$stepper (use :ssprk3, :bs32, :rk4, or :rkf45)"))
+    stepper in (:ssprk3, :bs32, :rk4, :rkf45, :imex_ars222, :strang_imex) ||
+        throw(ArgumentError("Unsupported stepper :$stepper (use :ssprk3, :bs32, :rk4, :rkf45, :imex_ars222, or :strang_imex)"))
     maxwell_flux in (:central, :upwind) ||
         throw(ArgumentError("Unsupported maxwell_flux :$maxwell_flux (use :central or :upwind)"))
     bc_type in (:outflow, :perfect_conductor, :reflect) ||
         throw(ArgumentError("Unsupported bc_type :$bc_type (use :outflow, :perfect_conductor, or :reflect)"))
+    glm_cr > 0 || throw(ArgumentError("glm_cr must be > 0, got $glm_cr"))
+    glm_ce_cr > 0 || throw(ArgumentError("glm_ce_cr must be > 0, got $glm_ce_cr"))
     if bc_type in (:perfect_conductor, :reflect)
         for ax in 1:ND
             grid.is_periodic[ax] && continue
@@ -72,7 +82,9 @@ function HermiteSimulation(
         grid, basis, basis_f64, fields, states,
         0.0, 0, 0.0, Float64(cfl), Float64(wpe_wce),
         stepper, maxwell_flux, bc_type, adaptive_dt,
-        Float64(rtol), Float64(atol), chunk_h, units, RKStageCache{FT}(), TimerOutput(),
+        Float64(rtol), Float64(atol),
+        Float64(glm_ch), Float64(glm_cr), Float64(glm_ce), Float64(glm_ce_cr),
+        chunk_h, units, RKStageCache{FT}(), TimerOutput(),
     )
     sim.dt = compute_cfl_dt(sim)
     return sim
@@ -98,6 +110,10 @@ function HermiteSimulation(;
         adaptive_dt::Bool = false,
         rtol::Real = 1.0e-5,
         atol::Real = 1.0e-8,
+        glm_ch::Real = 0.0,
+        glm_cr::Real = 0.18,
+        glm_ce::Real = 0.0,
+        glm_ce_cr::Real = 0.18,
         chunk_h::Int = 64,
         units::AbstractUnitSystem = NormalizedUnits(),
     ) where {FT <: AbstractFloat}
@@ -120,6 +136,7 @@ function HermiteSimulation(;
         species = species, wpe_wce = wpe_wce, cfl = cfl,
         stepper = stepper, maxwell_flux = maxwell_flux, bc_type = bc_type,
         adaptive_dt = adaptive_dt, rtol = rtol, atol = atol,
+        glm_ch = glm_ch, glm_cr = glm_cr, glm_ce = glm_ce, glm_ce_cr = glm_ce_cr,
         chunk_h = chunk_h, units = units,
     )
 end
@@ -164,6 +181,10 @@ function LingXiaoBase.step!(
         dt_next = rk4_step!(sim, dt_use; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb, active_mask = active_mask)
     elseif sim.stepper === :rkf45
         dt_next = rkf45_step!(sim, dt_use; adaptive = sim.adaptive_dt, rtol = sim.rtol, atol = sim.atol, ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb, active_mask = active_mask)
+    elseif sim.stepper === :imex_ars222
+        dt_next = imex_ars222_step!(sim, dt_use; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb, active_mask = active_mask)
+    elseif sim.stepper === :strang_imex
+        dt_next = strang_imex_step!(sim, dt_use; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb, active_mask = active_mask)
     else
         throw(ArgumentError("Unsupported stepper :$(sim.stepper)"))
     end
@@ -286,7 +307,9 @@ function init_fields!(
     _init_single_field!(sim.fields.Bx, Bx, grid, ξ, dx)
     _init_single_field!(sim.fields.By, By, grid, ξ, dx)
     _init_single_field!(sim.fields.Bz, Bz, grid, ξ, dx)
-    fill_em_ghosts!(sim.fields, grid; bc_type = sim.bc_type)
+    AMReX.set_val!(sim.fields.psi_B, 0.0)
+    AMReX.set_val!(sim.fields.phi_E, 0.0)
+    fill_em_ghosts!(sim.fields, grid; bc_type = sim.bc_type, glm_B = sim.glm_ch > 0.0, glm_E = sim.glm_ce > 0.0)
     sim.rk_cache.fsal_valid[] = false
     return sim
 end
@@ -404,6 +427,171 @@ function reverse_time_state!(sim::HermiteSimulation)
     AMReX.scale!(sim.fields.Bz, -1.0)
     sim.rk_cache.fsal_valid[] = false
     return sim
+end
+
+"""
+    remap_species_basis!(sim::HermiteSimulation, sp_idx::Int, u_new::NTuple{3, Real}, alpha_new::NTuple{3, Real})
+
+Conservatively transform the AW Hermite coefficients of species `sp_idx` from its
+current `(u, alpha)` basis to `(u_new, alpha_new)` using separable exact 1D Hermite
+basis-change matrices, and update `sp.A_pos`, `sp.A_neg`, `sp.lambda_max` in place.
+"""
+function remap_species_basis!(
+        sim::HermiteSimulation{ND, FT},
+        sp_idx::Int,
+        u_new::NTuple{3, Real},
+        alpha_new::NTuple{3, Real},
+    ) where {ND, FT <: AbstractFloat}
+    st = sim.species_states[sp_idx]
+    sp = st.species
+    Mx, My, Mz = sp.M
+    Tx = hermite_basis_transform_matrix(Mx, sp.u[1], sp.alpha[1], u_new[1], alpha_new[1], Float64)
+    Ty = hermite_basis_transform_matrix(My, sp.u[2], sp.alpha[2], u_new[2], alpha_new[2], Float64)
+    Tz = hermite_basis_transform_matrix(Mz, sp.u[3], sp.alpha[3], u_new[3], alpha_new[3], Float64)
+
+    buf1 = zeros(Float64, Mx, My, Mz)
+    buf2 = zeros(Float64, Mx, My, Mz)
+    for patch in st.patches
+        C = patch.C
+        nx, ny, nz = length(patch.rx), length(patch.ry), length(patch.rz)
+        nn = patch.n_nodes
+        @inbounds for kz in 1:nz, jy in 1:ny, ix in 1:nx, s in 1:nn
+            # Step 1: transform along n
+            for p in 1:Mz, m in 1:My, n2 in 1:Mx
+                acc = 0.0
+                for n1 in 1:Mx
+                    acc += Tx[n2, n1] * Float64(C[n1, m, p, s, ix, jy, kz])
+                end
+                buf1[n2, m, p] = acc
+            end
+            # Step 2: transform along m
+            for p in 1:Mz, m2 in 1:My, n in 1:Mx
+                acc = 0.0
+                for m1 in 1:My
+                    acc += Ty[m2, m1] * buf1[n, m1, p]
+                end
+                buf2[n, m2, p] = acc
+            end
+            # Step 3: transform along p
+            for p2 in 1:Mz, m in 1:My, n in 1:Mx
+                acc = 0.0
+                for p1 in 1:Mz
+                    acc += Tz[p2, p1] * buf2[n, m, p1]
+                end
+                C[n, m, p2, s, ix, jy, kz] = FT(acc)
+            end
+        end
+    end
+
+    update_species_basis!(sp, u_new, alpha_new)
+    sim.rk_cache.fsal_valid[] = false
+    return sim
+end
+
+"""
+    adapt_hermite_basis!(sim::HermiteSimulation;
+                          delta_u = 0.25, delta_alpha = 0.2, min_alpha = 1e-6,
+                          adapt_u = true, adapt_alpha = true) -> Int
+
+Evaluate the global MPI-reduced bulk drift `⟨v⟩` and thermal width `α_target = √2 v_th`
+of each species in `sim`. Whenever `|⟨v_d⟩ - u_d| > delta_u * α_d` or
+`|α_target,d / α_d - 1| > delta_alpha`, remap the species via [`remap_species_basis!`](@ref).
+Returns the number of species remapped.
+"""
+function adapt_hermite_basis!(
+        sim::HermiteSimulation{ND, FT};
+        delta_u::Real = 0.25,
+        delta_alpha::Real = 0.2,
+        min_alpha::Real = 1.0e-6,
+        adapt_u::Bool = true,
+        adapt_alpha::Bool = true,
+    )::Int where {ND, FT <: AbstractFloat}
+    grid = sim.grid
+    dx = AMReX.cell_sizes(grid, grid.coupling_level)
+    vol_x = prod(d -> dx[d] * 0.5, 1:ND)
+    w_sp = spatial_node_weights(sim.basis_f64, Val(ND))
+    nn = grid.P^ND
+    inv_sqrt2 = inv(sqrt(2.0))
+    sqrt2 = sqrt(2.0)
+
+    du_tol = Float64(delta_u)
+    da_tol = Float64(delta_alpha)
+    a_min = Float64(min_alpha)
+    n_remapped = 0
+
+    for (si, st) in enumerate(sim.species_states)
+        sp = st.species
+        Mx, My, Mz = sp.M
+        ux, uy, uz = Float64(sp.u[1]), Float64(sp.u[2]), Float64(sp.u[3])
+        αx, αy, αz = Float64(sp.alpha[1]), Float64(sp.alpha[2]), Float64(sp.alpha[3])
+        αvol = αx * αy * αz
+
+        loc_N = 0.0
+        loc_vx = 0.0; loc_vy = 0.0; loc_vz = 0.0
+        loc_v2x = 0.0; loc_v2y = 0.0; loc_v2z = 0.0
+
+        for patch in st.patches
+            C = patch.C
+            nx, ny, nz = length(patch.rx), length(patch.ry), length(patch.rz)
+            @inbounds for kz in 1:nz, jy in 1:ny, ix in 1:nx, s in 1:nn
+                ws = w_sp[s] * vol_x * αvol
+                c000 = Float64(C[1, 1, 1, s, ix, jy, kz])
+                c100 = Mx >= 2 ? Float64(C[2, 1, 1, s, ix, jy, kz]) : 0.0
+                c010 = My >= 2 ? Float64(C[1, 2, 1, s, ix, jy, kz]) : 0.0
+                c001 = Mz >= 2 ? Float64(C[1, 1, 2, s, ix, jy, kz]) : 0.0
+                c200 = Mx >= 3 ? Float64(C[3, 1, 1, s, ix, jy, kz]) : 0.0
+                c020 = My >= 3 ? Float64(C[1, 3, 1, s, ix, jy, kz]) : 0.0
+                c002 = Mz >= 3 ? Float64(C[1, 1, 3, s, ix, jy, kz]) : 0.0
+
+                loc_N += ws * c000
+                loc_vx += ws * (ux * c000 + αx * inv_sqrt2 * c100)
+                loc_vy += ws * (uy * c000 + αy * inv_sqrt2 * c010)
+                loc_vz += ws * (uz * c000 + αz * inv_sqrt2 * c001)
+                loc_v2x += ws * ((ux * ux + 0.5 * αx * αx) * c000 + sqrt2 * ux * αx * c100 + αx * αx * inv_sqrt2 * c200)
+                loc_v2y += ws * ((uy * uy + 0.5 * αy * αy) * c000 + sqrt2 * uy * αy * c010 + αy * αy * inv_sqrt2 * c020)
+                loc_v2z += ws * ((uz * uz + 0.5 * αz * αz) * c000 + sqrt2 * uz * αz * c001 + αz * αz * inv_sqrt2 * c002)
+            end
+        end
+
+        if AMReX.parallel_nprocs() > 1
+            tot_N = Float64(AMReX.parallel_reduce_sum_real(loc_N))
+            tot_vx = Float64(AMReX.parallel_reduce_sum_real(loc_vx))
+            tot_vy = Float64(AMReX.parallel_reduce_sum_real(loc_vy))
+            tot_vz = Float64(AMReX.parallel_reduce_sum_real(loc_vz))
+            tot_v2x = Float64(AMReX.parallel_reduce_sum_real(loc_v2x))
+            tot_v2y = Float64(AMReX.parallel_reduce_sum_real(loc_v2y))
+            tot_v2z = Float64(AMReX.parallel_reduce_sum_real(loc_v2z))
+        else
+            tot_N, tot_vx, tot_vy, tot_vz = loc_N, loc_vx, loc_vy, loc_vz
+            tot_v2x, tot_v2y, tot_v2z = loc_v2x, loc_v2y, loc_v2z
+        end
+
+        tot_N > 1.0e-30 || continue
+        Vx = tot_vx / tot_N; Vy = tot_vy / tot_N; Vz = tot_vz / tot_N
+        if sim.bc_type in (:perfect_conductor, :reflect)
+            (!grid.is_periodic[1]) && (Vx = 0.0)
+            (ND >= 2 && !grid.is_periodic[2]) && (Vy = 0.0)
+            (ND == 3 && !grid.is_periodic[3]) && (Vz = 0.0)
+        end
+
+        ax_t = max(a_min, sqrt(2.0 * max(0.0, tot_v2x / tot_N - Vx * Vx)))
+        ay_t = max(a_min, sqrt(2.0 * max(0.0, tot_v2y / tot_N - Vy * Vy)))
+        az_t = max(a_min, sqrt(2.0 * max(0.0, tot_v2z / tot_N - Vz * Vz)))
+
+        u_tgt = adapt_u ? (Vx, Vy, Vz) : (ux, uy, uz)
+        α_tgt = adapt_alpha ? (ax_t, ay_t, az_t) : (αx, αy, αz)
+        u_old = (ux, uy, uz)
+        α_old = (αx, αy, αz)
+
+        need_u = adapt_u && any(d -> abs(u_tgt[d] - u_old[d]) > du_tol * α_old[d], 1:3)
+        need_α = adapt_alpha && any(d -> abs(α_tgt[d] / α_old[d] - 1.0) > da_tol, 1:3)
+
+        if need_u || need_α
+            remap_species_basis!(sim, si, u_tgt, α_tgt)
+            n_remapped += 1
+        end
+    end
+    return n_remapped
 end
 
 # ------------------------------------------------------------------------------

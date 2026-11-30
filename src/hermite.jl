@@ -143,23 +143,23 @@ Fields:
 - `lambda_max::SVector{3, FT}`: maximum characteristic streaming speeds along `(x, y, z)`
 - `collisions::AbstractCollisionModel` & `coll_rate::Array{FT, 3}`
 """
-struct HermiteSpecies{FT <: AbstractFloat} <: AbstractPlasmaSpecies
-    name::Symbol
-    q::FT
-    m::FT
-    Nv::NTuple{3, Int}
-    M::NTuple{3, Int}
+mutable struct HermiteSpecies{FT <: AbstractFloat} <: AbstractPlasmaSpecies
+    const name::Symbol
+    const q::FT
+    const m::FT
+    const Nv::NTuple{3, Int}
+    const M::NTuple{3, Int}
     u::SVector{3, FT}
     alpha::SVector{3, FT}
     A_pos::NTuple{3, Matrix{FT}}
     A_neg::NTuple{3, Matrix{FT}}
     lambda_max::SVector{3, FT}
-    collisions::AbstractCollisionModel
-    coll_rate::Array{FT, 3}
+    const collisions::AbstractCollisionModel
+    const coll_rate::Array{FT, 3}
     # Precomputed √(k/2), √(2k), and √k tables for inner loops
-    sqrt_half::NTuple{3, Vector{FT}}
-    sqrt_two::NTuple{3, Vector{FT}}
-    sqrt_idx::Vector{FT}
+    const sqrt_half::NTuple{3, Vector{FT}}
+    const sqrt_two::NTuple{3, Vector{FT}}
+    const sqrt_idx::Vector{FT}
 end
 
 function HermiteSpecies(
@@ -349,4 +349,81 @@ function evaluate_vdf(
         val += ψz * s_m
     end
     return val
+end
+
+"""
+    hermite_basis_transform_matrix(M, u_old, alpha_old, u_new, alpha_new, ::Type{FT}=Float64) -> Matrix{FT}
+
+Compute the exact `M × M` lower-triangular AW Hermite change-of-basis matrix `T`
+mapping coefficients expanded around `(u_old, alpha_old)` to `(u_new, alpha_new)`,
+strictly conserving moments up to degree `M - 1` (including mass, momentum, and energy
+whenever `M >= 3`).
+"""
+function hermite_basis_transform_matrix(
+        M::Int,
+        u_old::Real,
+        alpha_old::Real,
+        u_new::Real,
+        alpha_new::Real,
+        ::Type{FT} = Float64,
+    ) where {FT <: AbstractFloat}
+    M >= 1 || throw(ArgumentError("Hermite mode count M must be >= 1, got $M"))
+    ao = Float64(alpha_old)
+    an = Float64(alpha_new)
+    ao > 0.0 || throw(ArgumentError("alpha_old must be > 0, got $alpha_old"))
+    an > 0.0 || throw(ArgumentError("alpha_new must be > 0, got $alpha_new"))
+
+    ρ = ao / an
+    δ = (Float64(u_old) - Float64(u_new)) / an
+    sqrt2 = sqrt(2.0)
+
+    T = zeros(Float64, M, M)
+    @inbounds begin
+        T[1, 1] = ρ
+        if M >= 2
+            T[2, 1] = sqrt2 * δ * ρ
+            T[2, 2] = ρ * ρ
+        end
+        for k in 1:(M - 2)
+            inv_sk = inv(sqrt(Float64(k + 1)))
+            sk = sqrt(Float64(k))
+            row = k + 2
+            for n in 0:(k + 1)
+                col = n + 1
+                tm = n > 0 ? sqrt(Float64(n)) * T[k + 1, n] : 0.0
+                tp = (n + 1) <= k ? sqrt(Float64(n + 1)) * T[k + 1, n + 2] : 0.0
+                ts = n <= k ? sqrt2 * δ * T[k + 1, col] : 0.0
+                tk = n <= (k - 1) ? sk * T[k, col] : 0.0
+                T[row, col] = inv_sk * (ρ * (tm + tp) + ts - tk)
+            end
+        end
+    end
+    return Matrix{FT}(T)
+end
+
+"""
+    update_species_basis!(sp::HermiteSpecies{FT}, u_new::NTuple{3, Real}, alpha_new::NTuple{3, Real})
+
+Update the shift `u`, scaling `alpha`, and upwind streaming matrices `(A_pos, A_neg, lambda_max)`
+of `sp` in place.
+"""
+function update_species_basis!(
+        sp::HermiteSpecies{FT},
+        u_new::NTuple{3, Real},
+        alpha_new::NTuple{3, Real},
+    ) where {FT <: AbstractFloat}
+    all(a -> a > 0, alpha_new) || throw(ArgumentError("alpha_new must have positive components, got $alpha_new"))
+    u_sv = SVector{3, FT}(FT(u_new[1]), FT(u_new[2]), FT(u_new[3]))
+    α_sv = SVector{3, FT}(FT(alpha_new[1]), FT(alpha_new[2]), FT(alpha_new[3]))
+
+    Axp, Axn, λx = build_streaming_matrices(sp.Nv[1], u_sv[1], α_sv[1])
+    Ayp, Ayn, λy = build_streaming_matrices(sp.Nv[2], u_sv[2], α_sv[2])
+    Azp, Azn, λz = build_streaming_matrices(sp.Nv[3], u_sv[3], α_sv[3])
+
+    sp.u = u_sv
+    sp.alpha = α_sv
+    sp.A_pos = (Axp, Ayp, Azp)
+    sp.A_neg = (Axn, Ayn, Azn)
+    sp.lambda_max = SVector{3, FT}(λx, λy, λz)
+    return sp
 end

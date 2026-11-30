@@ -18,6 +18,8 @@ struct MaxwellFields{ND}
     Bx::AMReX.JlMultiFabAllocated
     By::AMReX.JlMultiFabAllocated
     Bz::AMReX.JlMultiFabAllocated
+    psi_B::AMReX.JlMultiFabAllocated
+    phi_E::AMReX.JlMultiFabAllocated
     Jx::AMReX.JlMultiFabAllocated
     Jy::AMReX.JlMultiFabAllocated
     Jz::AMReX.JlMultiFabAllocated
@@ -29,12 +31,16 @@ struct MaxwellFields{ND}
     Bx0::AMReX.JlMultiFabAllocated
     By0::AMReX.JlMultiFabAllocated
     Bz0::AMReX.JlMultiFabAllocated
+    psi_B0::AMReX.JlMultiFabAllocated
+    phi_E0::AMReX.JlMultiFabAllocated
     rhs_Ex::AMReX.JlMultiFabAllocated
     rhs_Ey::AMReX.JlMultiFabAllocated
     rhs_Ez::AMReX.JlMultiFabAllocated
     rhs_Bx::AMReX.JlMultiFabAllocated
     rhs_By::AMReX.JlMultiFabAllocated
     rhs_Bz::AMReX.JlMultiFabAllocated
+    rhs_psi_B::AMReX.JlMultiFabAllocated
+    rhs_phi_E::AMReX.JlMultiFabAllocated
 end
 
 function _alloc_em_mf(grid::HermiteGrid, ncomp::Int, nghost::Int; init_val::Float64 = 0.0)
@@ -56,6 +62,12 @@ function MaxwellFields(grid::HermiteGrid{ND}) where {ND}
         _alloc_em_mf(grid, nn, 1),
         _alloc_em_mf(grid, nn, 1),
         _alloc_em_mf(grid, nn, 1),
+        _alloc_em_mf(grid, nn, 1),
+        _alloc_em_mf(grid, nn, 1),
+        _alloc_em_mf(grid, nn, 0),
+        _alloc_em_mf(grid, nn, 0),
+        _alloc_em_mf(grid, nn, 0),
+        _alloc_em_mf(grid, nn, 0),
         _alloc_em_mf(grid, nn, 0),
         _alloc_em_mf(grid, nn, 0),
         _alloc_em_mf(grid, nn, 0),
@@ -190,6 +202,8 @@ function fill_em_ghosts!(
         grid::HermiteGrid{ND};
         bc_type::Symbol = :outflow,
         ext_em_bc_cb = nothing,
+        glm_B::Bool = false,
+        glm_E::Bool = false,
     ) where {ND}
     geom = AMReX.geometry(grid, grid.coupling_level)
     if ext_em_bc_cb !== nothing
@@ -200,6 +214,8 @@ function fill_em_ghosts!(
         AMReX.fill_boundary!(fields.Bx, geom)
         AMReX.fill_boundary!(fields.By, geom)
         AMReX.fill_boundary!(fields.Bz, geom)
+        glm_B && AMReX.fill_boundary!(fields.psi_B, geom)
+        glm_E && AMReX.fill_boundary!(fields.phi_E, geom)
         return nothing
     end
     dom_bounds = grid.dom_bounds
@@ -213,6 +229,12 @@ function fill_em_ghosts!(
         _fill_single_em_ghost!(fields.Bx, geom, dom_bounds, P, Val(ND), per, (-1.0, 1.0, 1.0))
         _fill_single_em_ghost!(fields.By, geom, dom_bounds, P, Val(ND), per, (1.0, -1.0, 1.0))
         _fill_single_em_ghost!(fields.Bz, geom, dom_bounds, P, Val(ND), per, (1.0, 1.0, -1.0))
+        if glm_B
+            _fill_single_em_ghost!(fields.psi_B, geom, dom_bounds, P, Val(ND), per, (-1.0, -1.0, -1.0))
+        end
+        if glm_E
+            _fill_single_em_ghost!(fields.phi_E, geom, dom_bounds, P, Val(ND), per, (-1.0, -1.0, -1.0))
+        end
     else
         ones3 = (1.0, 1.0, 1.0)
         _fill_single_em_ghost!(fields.Ex, geom, dom_bounds, P, Val(ND), per, ones3)
@@ -221,6 +243,12 @@ function fill_em_ghosts!(
         _fill_single_em_ghost!(fields.Bx, geom, dom_bounds, P, Val(ND), per, ones3)
         _fill_single_em_ghost!(fields.By, geom, dom_bounds, P, Val(ND), per, ones3)
         _fill_single_em_ghost!(fields.Bz, geom, dom_bounds, P, Val(ND), per, ones3)
+        if glm_B
+            _fill_single_em_ghost!(fields.psi_B, geom, dom_bounds, P, Val(ND), per, ones3)
+        end
+        if glm_E
+            _fill_single_em_ghost!(fields.phi_E, geom, dom_bounds, P, Val(ND), per, ones3)
+        end
     end
     return nothing
 end
