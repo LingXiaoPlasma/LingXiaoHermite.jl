@@ -371,14 +371,15 @@ function load_checkpoint!(filename::AbstractString, sim)
     for (s, st) in enumerate(sim.species_states), (p, patch) in enumerate(st.patches)
         copyto!(patch.C, sp_data[s][p])
     end
+    sim.rk_cache.fsal_valid[] = false
     return sim
 end
 
 """
     write_vtk_fields(filename::AbstractString, sim)
 
-Export cell-averaged electromagnetic fields on a single-rank uniform grid to
-a VTK rectilinear grid (`.vtr`) file via `WriteVTK`.
+Export cell-averaged electromagnetic fields across all MPI ranks on a uniform grid to
+a VTK rectilinear grid (`.vtr`) file via `WriteVTK` (written on the I/O processor).
 """
 function write_vtk_fields(filename::AbstractString, sim)
     grid = sim.grid
@@ -407,17 +408,28 @@ function write_vtk_fields(filename::AbstractString, sim)
                 out[i + 1, j + 1, k + 1] = acc * inv_vol_ref
             end
         end
+        AMReX.parallel_reduce_sum_real_vec!(vec(out))
         return out
     end
 
-    vtk_grid(filename, xs, ys, zs) do vtk
-        vtk["Ex"] = _gather_avg(sim.fields.Ex)
-        vtk["Ey"] = _gather_avg(sim.fields.Ey)
-        vtk["Ez"] = _gather_avg(sim.fields.Ez)
-        vtk["Bx"] = _gather_avg(sim.fields.Bx)
-        vtk["By"] = _gather_avg(sim.fields.By)
-        vtk["Bz"] = _gather_avg(sim.fields.Bz)
+    ex_arr = _gather_avg(sim.fields.Ex)
+    ey_arr = _gather_avg(sim.fields.Ey)
+    ez_arr = _gather_avg(sim.fields.Ez)
+    bx_arr = _gather_avg(sim.fields.Bx)
+    by_arr = _gather_avg(sim.fields.By)
+    bz_arr = _gather_avg(sim.fields.Bz)
+
+    if AMReX.parallel_ioprocessor()
+        vtk_grid(filename, xs, ys, zs) do vtk
+            vtk["Ex"] = ex_arr
+            vtk["Ey"] = ey_arr
+            vtk["Ez"] = ez_arr
+            vtk["Bx"] = bx_arr
+            vtk["By"] = by_arr
+            vtk["Bz"] = bz_arr
+        end
     end
+    AMReX.parallel_barrier()
     return filename
 end
 

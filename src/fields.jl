@@ -205,7 +205,7 @@ function fill_em_ghosts!(
     dom_bounds = grid.dom_bounds
     per = grid.is_periodic
     P = grid.P
-    if bc_type === :perfect_conductor
+    if bc_type === :perfect_conductor || bc_type === :reflect
         # PEC: tangential E odd (-1), normal E even (+1); normal B odd (-1), tangential B even (+1)
         _fill_single_em_ghost!(fields.Ex, geom, dom_bounds, P, Val(ND), per, (1.0, -1.0, -1.0))
         _fill_single_em_ghost!(fields.Ey, geom, dom_bounds, P, Val(ND), per, (-1.0, 1.0, -1.0))

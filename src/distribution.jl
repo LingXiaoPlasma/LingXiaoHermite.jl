@@ -535,7 +535,7 @@ end
 
 function _fill_domain_trace_x!(nbr::Array{FT, 6}, C::Array{FT, 7}, ix::Int, side::Int, P::Int, ny::Int, nz::Int, ::Val{ND}, bc_type::Symbol) where {FT, ND}
     Mx, My, Mz, nf = size(nbr, 1), size(nbr, 2), size(nbr, 3), size(nbr, 4)
-    is_ref = bc_type === :reflect
+    is_ref = (bc_type === :reflect || bc_type === :perfect_conductor)
     @inbounds for kz in 1:nz, jy in 1:ny, f in 1:nf
         sp = _face_to_vol_node(1, side, f, P, Val(ND))
         for p in 1:Mz, m in 1:My, n in 1:Mx
@@ -548,7 +548,7 @@ end
 
 function _fill_domain_trace_y!(nbr::Array{FT, 6}, C::Array{FT, 7}, jy::Int, side::Int, P::Int, nx::Int, nz::Int, ::Val{ND}, bc_type::Symbol) where {FT, ND}
     Mx, My, Mz, nf = size(nbr, 1), size(nbr, 2), size(nbr, 3), size(nbr, 4)
-    is_ref = bc_type === :reflect
+    is_ref = (bc_type === :reflect || bc_type === :perfect_conductor)
     @inbounds for kz in 1:nz, ix in 1:nx, f in 1:nf
         sp = _face_to_vol_node(2, side, f, P, Val(ND))
         for p in 1:Mz, m in 1:My, n in 1:Mx
@@ -561,7 +561,7 @@ end
 
 function _fill_domain_trace_z!(nbr::Array{FT, 6}, C::Array{FT, 7}, kz::Int, side::Int, P::Int, nx::Int, ny::Int, bc_type::Symbol) where {FT}
     Mx, My, Mz, nf = size(nbr, 1), size(nbr, 2), size(nbr, 3), size(nbr, 4)
-    is_ref = bc_type === :reflect
+    is_ref = (bc_type === :reflect || bc_type === :perfect_conductor)
     @inbounds for jy in 1:ny, ix in 1:nx, f in 1:nf
         sp = _face_to_vol_node(3, side, f, P, Val(3))
         for p in 1:Mz, m in 1:My, n in 1:Mx

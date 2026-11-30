@@ -50,6 +50,16 @@ function HermiteSimulation(
         throw(ArgumentError("Unsupported stepper :$stepper (use :ssprk3, :bs32, :rk4, or :rkf45)"))
     maxwell_flux in (:central, :upwind) ||
         throw(ArgumentError("Unsupported maxwell_flux :$maxwell_flux (use :central or :upwind)"))
+    bc_type in (:outflow, :perfect_conductor, :reflect) ||
+        throw(ArgumentError("Unsupported bc_type :$bc_type (use :outflow, :perfect_conductor, or :reflect)"))
+    if bc_type in (:perfect_conductor, :reflect)
+        for ax in 1:ND
+            grid.is_periodic[ax] && continue
+            all(sp -> iszero(sp.u[ax]), species) || throw(
+                ArgumentError("Reflecting bc_type :$bc_type on non-periodic axis $ax requires zero bulk shift u[$ax] for all species")
+            )
+        end
+    end
     !isempty(species) || throw(ArgumentError("At least one HermiteSpecies is required"))
 
     P = grid.P
@@ -128,6 +138,7 @@ function LingXiaoBase.reallocate_fields!(sim::HermiteSimulation)
     sim.species_states = [SpeciesState(grid, st.species; chunk_h = sim.chunk_h) for st in sim.species_states]
     empty!(sim.rk_cache.k_em)
     empty!(sim.rk_cache.k_sp)
+    sim.rk_cache.fsal_valid[] = false
     return sim
 end
 
@@ -151,7 +162,7 @@ function LingXiaoBase.step!(
     elseif sim.stepper === :rk4
         dt_next = rk4_step!(sim, dt_use; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb)
     elseif sim.stepper === :rkf45
-        dt_next = rkf45_step!(sim, dt_use; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb)
+        dt_next = rkf45_step!(sim, dt_use; adaptive = sim.adaptive_dt, rtol = sim.rtol, atol = sim.atol, ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb)
     else
         throw(ArgumentError("Unsupported stepper :$(sim.stepper)"))
     end
@@ -161,7 +172,8 @@ end
 
 """
     run_simulation!(sim::HermiteSimulation, t_end::Real;
-                    dt = nothing, callbacks = AbstractCallback[], max_steps = typemax(Int))
+                    dt = nothing, callbacks = AbstractCallback[], max_steps = typemax(Int),
+                    ext_em_bc_cb = nothing, ext_trace_bc_cb = nothing, rhs_post_cb = nothing)
 
 Integrate `sim` from `sim.t` up to `t_end`, invoking any `callbacks` at each step.
 """
@@ -171,6 +183,9 @@ function run_simulation!(
         dt::Union{Nothing, Real} = nothing,
         callbacks::Union{Tuple, AbstractVector{<:AbstractCallback}} = (),
         max_steps::Int = typemax(Int),
+        ext_em_bc_cb = nothing,
+        ext_trace_bc_cb = nothing,
+        rhs_post_cb = nothing,
     )
     t_target = Float64(t_end)
     for cb in callbacks
@@ -179,7 +194,13 @@ function run_simulation!(
     while sim.t < t_target - 1.0e-14 && sim.step < max_steps
         dt_cand = dt === nothing ? (sim.dt > 0.0 ? sim.dt : compute_cfl_dt(sim)) : Float64(dt)
         dt_step = min(dt_cand, t_target - sim.t)
-        dt_next = step!(sim; dt = dt_step)
+        dt_next = step!(
+            sim;
+            dt = dt_step,
+            ext_em_bc_cb = ext_em_bc_cb,
+            ext_trace_bc_cb = ext_trace_bc_cb,
+            rhs_post_cb = rhs_post_cb,
+        )
         if dt === nothing && sim.adaptive_dt
             sim.dt = min(dt_next, compute_cfl_dt(sim; cfl = 1.0))
         elseif dt !== nothing
@@ -262,6 +283,7 @@ function init_fields!(
     _init_single_field!(sim.fields.By, By, grid, ξ, dx)
     _init_single_field!(sim.fields.Bz, Bz, grid, ξ, dx)
     fill_em_ghosts!(sim.fields, grid; bc_type = sim.bc_type)
+    sim.rk_cache.fsal_valid[] = false
     return sim
 end
 
@@ -345,6 +367,7 @@ function init_maxwellian!(
             density, Vx, Vy, Vz, vTx_f, vTy_f, vTz_f,
         )
     end
+    sim.rk_cache.fsal_valid[] = false
     return sim
 end
 
@@ -375,6 +398,7 @@ function reverse_time_state!(sim::HermiteSimulation)
     AMReX.scale!(sim.fields.Bx, -1.0)
     AMReX.scale!(sim.fields.By, -1.0)
     AMReX.scale!(sim.fields.Bz, -1.0)
+    sim.rk_cache.fsal_valid[] = false
     return sim
 end
 

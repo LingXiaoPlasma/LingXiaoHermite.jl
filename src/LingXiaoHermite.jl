@@ -62,13 +62,7 @@ include("precompile.jl")
 function __init__()
     if !haskey(ENV, "OMP_NUM_THREADS")
         ENV["OMP_NUM_THREADS"] = "1"
-        for lib in Base.Libc.Libdl.dllist()
-            if occursin("libgomp", lib) || occursin("libomp", lib)
-                h = Base.Libc.Libdl.dlopen(lib)
-                sym = Base.Libc.Libdl.dlsym(h, :omp_set_num_threads; throw_error = false)
-                sym !== nothing && ccall(sym, Cvoid, (Cint,), 1)
-            end
-        end
+        AMReX.set_omp_num_threads!(1)
     end
     return nothing
 end

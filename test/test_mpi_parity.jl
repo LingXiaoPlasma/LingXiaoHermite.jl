@@ -49,6 +49,17 @@ try
 
         @test abs(d2_1.particle_numbers[1] - d2_0.particle_numbers[1]) / d2_0.particle_numbers[1] < 1.0e-13
         @test abs(d2_1.total_energy - d2_0.total_energy) / d2_0.total_energy < 1.0e-5
+
+        # Collective MPI write_vtk_fields writes a complete rectilinear grid file from rank 0
+        vtk_dir = joinpath(tempdir(), "lingxiaohermite_mpi_vtk_test")
+        rank == 0 && mkpath(vtk_dir)
+        AMReX.parallel_barrier()
+        vtk_base = joinpath(vtk_dir, "fields_mpi")
+        write_vtk_fields(vtk_base, sim2)
+        is_ok = rank != 0 || isfile(vtk_base * ".vtr")
+        @test is_ok
+        AMReX.parallel_barrier()
+        rank == 0 && rm(vtk_dir; recursive = true, force = true)
     end
 finally
     AMReX.amrex_finalize()
