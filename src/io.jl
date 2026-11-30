@@ -301,7 +301,7 @@ function write_hermite_plotfile(filename::AbstractString, sim; hdf5::Bool = fals
     end
 
     if hdf5
-        AMReX.write_plotfile_hdf5(filename, plt, geom; varnames = varnames, time = sim.t, step = sim.step)
+        LingXiaoIO.write_amrex_plotfile_hdf5(filename, plt, geom; varnames = varnames, time = sim.t, step = sim.step)
     else
         LingXiaoIO.write_amrex_plotfile(filename, plt, geom; varnames = varnames, time = sim.t, step = sim.step)
     end
@@ -309,46 +309,101 @@ function write_hermite_plotfile(filename::AbstractString, sim; hdf5::Bool = fals
 end
 
 """
-    save_checkpoint(filename::AbstractString, sim)
+    save_checkpoint(dir::AbstractString, sim)
 
-Save simulation time, step, EM fields, and per-species Hermite coefficients to
-a `JLD2` checkpoint file (single-rank or per-rank suffix under MPI).
+Save simulation time, step, AMR hierarchy, EM `MultiFab`s (`VisMF`), and per-box species
+Hermite coefficients into a rank-independent directory `dir`.
 """
-function save_checkpoint(filename::AbstractString, sim)
-    nprocs = Int(AMReX.parallel_nprocs())
-    rank = Int(AMReX.parallel_myproc())
-    path = nprocs > 1 ? "$(filename).rank$(rank).jld2" : String(filename)
+function save_checkpoint(dir::AbstractString, sim)
+    d = String(dir)
+    nlev = n_levels(sim.grid)
+    clev = sim.grid.coupling_level
+    LingXiaoIO.save_amr_hierarchy(d, sim.grid.amr; n_levels = nlev)
 
-    em_data = Dict{Symbol, Vector{Array{Float64, 4}}}()
     for (nm, mf) in (
             (:Ex, sim.fields.Ex), (:Ey, sim.fields.Ey), (:Ez, sim.fields.Ez),
             (:Bx, sim.fields.Bx), (:By, sim.fields.By), (:Bz, sim.fields.Bz),
         )
-        arrs = Array{Float64, 4}[]
-        AMReX.each_fab(mf) do _, vbx, arr
-            rx, ry, rz = AMReX.bounds(vbx)
-            push!(arrs, Array(arr[rx, ry, rz, :]))
-        end
-        em_data[nm] = arrs
+        LingXiaoIO.write_level_mfs!(d, mf, String(nm); lev = clev)
     end
 
-    sp_data = [[copy(p.C) for p in st.patches] for st in sim.species_states]
-    jldsave(path; t = sim.t, step = sim.step, dt = sim.dt, em = em_data, species_C = sp_data)
-    return path
+    if !isempty(sim.species_states)
+        st1 = sim.species_states[1]
+        for patch1 in st1.patches
+            gidx = patch1.grid_idx
+            sp_C = [Array(st.patches[st.patch_map[gidx]].C) for st in sim.species_states]
+            LingXiaoIO.save_checkpoint(joinpath(d, "species_box_$(gidx).jld2"), "species_C" => sp_C)
+        end
+    end
+
+    if AMReX.parallel_ioprocessor()
+        LingXiaoIO.save_checkpoint(
+            joinpath(d, "meta.jld2"),
+            "t" => sim.t,
+            "step" => sim.step,
+            "dt" => sim.dt,
+            "coupling_level" => clev,
+            "n_species" => length(sim.species_states),
+        )
+    end
+    AMReX.parallel_barrier()
+    return d
 end
 
 """
-    load_checkpoint!(filename::AbstractString, sim)
+    load_checkpoint!(path::AbstractString, sim; restore_hierarchy = true)
 
-Restore simulation time, step, EM fields, and per-species Hermite coefficients
-from a `JLD2` checkpoint file created by `save_checkpoint`.
+Restore simulation time, step, EM fields, and per-box Hermite coefficients into `sim` from
+a rank-independent checkpoint directory (or legacy `.jld2` file).
 """
-function load_checkpoint!(filename::AbstractString, sim)
+function load_checkpoint!(path::AbstractString, sim; restore_hierarchy::Bool = true)
+    d = String(path)
+    meta_path = joinpath(d, "meta.jld2")
+
+    if isdir(d) && isfile(meta_path)
+        meta = LingXiaoIO.load_checkpoint(meta_path)
+        saved_clev = Int(meta["coupling_level"])
+        if isfile(joinpath(d, "AMRHierarchy"))
+            if restore_hierarchy
+                LingXiaoIO.restore_amr_hierarchy!(sim.grid.amr, d)
+                sim.grid.coupling_level = saved_clev
+            end
+            reallocate_fields!(sim)
+        end
+        clev = sim.grid.coupling_level
+        for (nm, mf) in (
+                (:Ex, sim.fields.Ex), (:Ey, sim.fields.Ey), (:Ez, sim.fields.Ez),
+                (:Bx, sim.fields.Bx), (:By, sim.fields.By), (:Bz, sim.fields.Bz),
+            )
+            LingXiaoIO.read_level_mfs!(mf, d, String(nm); lev = clev)
+        end
+        fill_em_ghosts!(sim.fields, sim.grid)
+
+        if !isempty(sim.species_states)
+            st1 = sim.species_states[1]
+            for patch1 in st1.patches
+                gidx = patch1.grid_idx
+                box_path = joinpath(d, "species_box_$(gidx).jld2")
+                isfile(box_path) || throw(ArgumentError("Missing Hermite box checkpoint: $box_path"))
+                sp_C = LingXiaoIO.load_checkpoint(box_path)["species_C"]
+                for (s, st) in enumerate(sim.species_states)
+                    copyto!(st.patches[st.patch_map[gidx]].C, sp_C[s])
+                end
+            end
+        end
+
+        sim.t = Float64(meta["t"])
+        sim.step = Int(meta["step"])
+        sim.dt = Float64(meta["dt"])
+        sim.rk_cache.fsal_valid[] = false
+        return sim
+    end
+
+    # Legacy single/per-rank .jld2 checkpoint fallback
     nprocs = Int(AMReX.parallel_nprocs())
     rank = Int(AMReX.parallel_myproc())
-    path = nprocs > 1 ? "$(filename).rank$(rank).jld2" : String(filename)
-
-    data = load(path)
+    fpath = isfile(d) ? d : (nprocs > 1 ? "$(d).rank$(rank).jld2" : d)
+    data = LingXiaoIO.load_checkpoint(fpath)
     sim.t = Float64(data["t"])
     sim.step = Int(data["step"])
     sim.dt = Float64(data["dt"])
@@ -379,7 +434,8 @@ end
     write_vtk_fields(filename::AbstractString, sim)
 
 Export cell-averaged electromagnetic fields across all MPI ranks on a uniform grid to
-a VTK rectilinear grid (`.vtr`) file via `WriteVTK` (written on the I/O processor).
+a VTK rectilinear grid (`.vtr`) file via `LingXiaoIO.write_vtk_rectilinear` (written on the
+I/O processor).
 """
 function write_vtk_fields(filename::AbstractString, sim)
     grid = sim.grid
@@ -420,33 +476,36 @@ function write_vtk_fields(filename::AbstractString, sim)
     bz_arr = _gather_avg(sim.fields.Bz)
 
     if AMReX.parallel_ioprocessor()
-        vtk_grid(filename, xs, ys, zs) do vtk
-            vtk["Ex"] = ex_arr
-            vtk["Ey"] = ey_arr
-            vtk["Ez"] = ez_arr
-            vtk["Bx"] = bx_arr
-            vtk["By"] = by_arr
-            vtk["Bz"] = bz_arr
-        end
+        LingXiaoIO.write_vtk_rectilinear(
+            String(filename),
+            (xs, ys, zs),
+            [
+                "Ex" => ex_arr, "Ey" => ey_arr, "Ez" => ez_arr,
+                "Bx" => bx_arr, "By" => by_arr, "Bz" => bz_arr,
+            ],
+        )
     end
     AMReX.parallel_barrier()
     return filename
 end
 
 # ------------------------------------------------------------------------------
-# Callbacks (matching LingXiaoBoltzX.jl interface, subtyping LingXiaoBase.AbstractCallback)
+# Callbacks (backed by LingXiaoIO.EventSchedule, subtyping LingXiaoBase.AbstractCallback)
 # ------------------------------------------------------------------------------
 
-"Print periodic diagnostic summaries (`t, dt, E_tot, E_EM, E_kin, divB`) every `interval` steps."
+"Print periodic diagnostic summaries (`t, dt, E_tot, E_EM, E_kin, divB`) according to `schedule`."
 struct SummaryCallback{IOType <: IO} <: AbstractCallback
-    interval::Int
+    schedule::LingXiaoIO.EventSchedule
     io::IOType
-    SummaryCallback(interval::Int = 50; io::IOType = stdout) where {IOType <: IO} =
-        new{IOType}(interval, io)
+    SummaryCallback(
+        interval::Int = 50;
+        io::IOType = stdout,
+        schedule::LingXiaoIO.EventSchedule = LingXiaoIO.EventSchedule(; dn = interval),
+    ) where {IOType <: IO} = new{IOType}(schedule, io)
 end
 
 function (cb::SummaryCallback)(sim; force::Bool = false)
-    if force || (cb.interval > 0 && sim.step % cb.interval == 0)
+    if LingXiaoIO.should_trigger!(cb.schedule, sim.step, sim.t; force = force)
         d = compute_diagnostics(sim)
         if AMReX.parallel_ioprocessor()
             @printf(
@@ -461,34 +520,41 @@ function (cb::SummaryCallback)(sim; force::Bool = false)
     return nothing
 end
 
-"Write native or HDF5 AMReX plotfiles every `interval` steps."
+"Write native or HDF5 AMReX plotfiles according to `schedule`."
 struct PlotfileCallback <: AbstractCallback
     prefix::String
-    interval::Int
+    schedule::LingXiaoIO.EventSchedule
     hdf5::Bool
-    PlotfileCallback(prefix::AbstractString = "plt", interval::Int = 100; hdf5::Bool = false) =
-        new(String(prefix), interval, hdf5)
+    PlotfileCallback(
+        prefix::AbstractString = "plt",
+        interval::Int = 100;
+        hdf5::Bool = false,
+        schedule::LingXiaoIO.EventSchedule = LingXiaoIO.EventSchedule(; dn = interval),
+    ) = new(String(prefix), schedule, hdf5)
 end
 
 function (cb::PlotfileCallback)(sim; force::Bool = false)
-    if force || (cb.interval > 0 && sim.step % cb.interval == 0)
+    if LingXiaoIO.should_trigger!(cb.schedule, sim.step, sim.t; force = force)
         fname = @sprintf("%s%06d", cb.prefix, sim.step)
         write_hermite_plotfile(fname, sim; hdf5 = cb.hdf5)
     end
     return nothing
 end
 
-"Save `JLD2` checkpoints every `interval` steps."
+"Save rank-independent directory checkpoints according to `schedule`."
 struct CheckpointCallback <: AbstractCallback
     prefix::String
-    interval::Int
-    CheckpointCallback(prefix::AbstractString = "chk", interval::Int = 500) =
-        new(String(prefix), interval)
+    schedule::LingXiaoIO.EventSchedule
+    CheckpointCallback(
+        prefix::AbstractString = "chk",
+        interval::Int = 500;
+        schedule::LingXiaoIO.EventSchedule = LingXiaoIO.EventSchedule(; dn = interval),
+    ) = new(String(prefix), schedule)
 end
 
 function (cb::CheckpointCallback)(sim; force::Bool = false)
-    if force || (cb.interval > 0 && sim.step % cb.interval == 0)
-        fname = @sprintf("%s%06d.jld2", cb.prefix, sim.step)
+    if LingXiaoIO.should_trigger!(cb.schedule, sim.step, sim.t; force = force)
+        fname = @sprintf("%s%06d", cb.prefix, sim.step)
         save_checkpoint(fname, sim)
     end
     return nothing
