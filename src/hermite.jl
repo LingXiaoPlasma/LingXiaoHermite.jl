@@ -85,6 +85,22 @@ function build_streaming_matrices(Nv::Int, u::FT, alpha::FT) where {FT <: Abstra
 end
 
 """
+    build_fiber_streaming_matrices(M::NTuple{3, Int}, u::SVector{3, FT}, alpha::SVector{3, FT}) -> (A_pos_fib, A_neg_fib)
+
+Precompute exact characteristic upwind splitting matrices `(A_pos, A_neg)` for
+every 1D fiber length `1:M[d]` along each velocity axis `d ∈ 1:3`.
+"""
+function build_fiber_streaming_matrices(
+        M::NTuple{3, Int},
+        u::SVector{3, FT},
+        alpha::SVector{3, FT},
+    ) where {FT <: AbstractFloat}
+    ap_fib = ntuple(d -> Matrix{FT}[build_streaming_matrices(L - 1, u[d], alpha[d])[1] for L in 1:M[d]], Val(3))
+    an_fib = ntuple(d -> Matrix{FT}[build_streaming_matrices(L - 1, u[d], alpha[d])[2] for L in 1:M[d]], Val(3))
+    return ap_fib, an_fib
+end
+
+"""
     build_collision_rates(Nv::NTuple{3, Int}, model::AbstractCollisionModel, ::Type{FT})
 
 Precompute the 3D array `rate[n+1, m+1, p+1] >= 0` of diagonal Hermite damping
@@ -149,6 +165,7 @@ mutable struct HermiteSpecies{FT <: AbstractFloat} <: AbstractPlasmaSpecies
     const m::FT
     const Nv::NTuple{3, Int}
     const M::NTuple{3, Int}
+    const mode_table::Union{Nothing, SparseModeTable}
     u::SVector{3, FT}
     alpha::SVector{3, FT}
     A_pos::NTuple{3, Matrix{FT}}
@@ -166,36 +183,51 @@ function HermiteSpecies(
         name::Symbol;
         q::Real,
         m::Real,
-        Nv::NTuple{3, Int},
+        Nv::Union{Nothing, NTuple{3, Int}} = nothing,
+        mode_set::Union{Nothing, AbstractModeIndexSet} = nothing,
         u::NTuple{3, Real} = (0.0, 0.0, 0.0),
         alpha::NTuple{3, Real} = (1.0, 1.0, 1.0),
         collisions::AbstractCollisionModel = NoCollisions(),
         FT::Type{<:AbstractFloat} = Float64,
     )
-    M = (Nv[1] + 1, Nv[2] + 1, Nv[3] + 1)
+    if mode_set === nothing
+        Nv === nothing && throw(ArgumentError("HermiteSpecies requires either `Nv` or `mode_set`"))
+        Nv_use = Nv
+        mt = nothing
+    elseif mode_set isa TensorProductModes
+        Nv_use = mode_set.Nv
+        mt = nothing
+    else
+        mt = build_mode_table(mode_set)
+        Nv_use = mt.Nv
+    end
+    all(>=(0), Nv_use) || throw(ArgumentError("Nv entries must be >= 0, got $Nv_use"))
+
+    M = (Nv_use[1] + 1, Nv_use[2] + 1, Nv_use[3] + 1)
     u_sv = SVector{3, FT}(FT(u[1]), FT(u[2]), FT(u[3]))
     α_sv = SVector{3, FT}(FT(alpha[1]), FT(alpha[2]), FT(alpha[3]))
 
-    Axp, Axn, λx = build_streaming_matrices(Nv[1], u_sv[1], α_sv[1])
-    Ayp, Ayn, λy = build_streaming_matrices(Nv[2], u_sv[2], α_sv[2])
-    Azp, Azn, λz = build_streaming_matrices(Nv[3], u_sv[3], α_sv[3])
+    Axp, Axn, λx = build_streaming_matrices(Nv_use[1], u_sv[1], α_sv[1])
+    Ayp, Ayn, λy = build_streaming_matrices(Nv_use[2], u_sv[2], α_sv[2])
+    Azp, Azn, λz = build_streaming_matrices(Nv_use[3], u_sv[3], α_sv[3])
 
-    crates = build_collision_rates(Nv, collisions, FT)
-    sh = ntuple(d -> FT[sqrt(0.5 * k) for k in 0:(Nv[d] + 1)], Val(3))
-    st = ntuple(d -> FT[sqrt(2.0 * k) for k in 0:(Nv[d] + 1)], Val(3))
-    nmax = max(Nv[1], Nv[2], Nv[3]) + 1
+    crates = build_collision_rates(Nv_use, collisions, FT)
+    sh = ntuple(d -> FT[sqrt(0.5 * k) for k in 0:(Nv_use[d] + 1)], Val(3))
+    st = ntuple(d -> FT[sqrt(2.0 * k) for k in 0:(Nv_use[d] + 1)], Val(3))
+    nmax = max(Nv_use[1], Nv_use[2], Nv_use[3]) + 1
     sidx = FT[sqrt(Float64(k)) for k in 0:nmax]
 
     return HermiteSpecies{FT}(
-        name, FT(q), FT(m), Nv, M, u_sv, α_sv,
+        name, FT(q), FT(m), Nv_use, M, mt, u_sv, α_sv,
         (Axp, Ayp, Azp), (Axn, Ayn, Azn),
         SVector{3, FT}(λx, λy, λz),
         collisions, crates, sh, st, sidx,
     )
 end
 
-"Total number of Hermite modes `(Nvx+1)*(Nvy+1)*(Nvz+1)` for species `sp`."
-@inline n_hermite(sp::HermiteSpecies)::Int = sp.M[1] * sp.M[2] * sp.M[3]
+"Total number of Hermite modes stored for species `sp`."
+@inline n_hermite(sp::HermiteSpecies)::Int =
+    sp.mode_table === nothing ? (sp.M[1] * sp.M[2] * sp.M[3]) : sp.mode_table.n_modes
 
 function _maxwellian_1d_coeff(ζ::Int, V::Float64, vT::Float64, u::Float64, α::Float64)::Float64
     δ = (V - u) / α
@@ -347,6 +379,51 @@ function evaluate_vdf(
             s_m += ψy * s_n
         end
         val += ψz * s_m
+    end
+    return val
+end
+
+function evaluate_vdf(
+        C_vec::AbstractVector{<:Real},
+        vx::Real, vy::Real, vz::Real,
+        sp::HermiteSpecies,
+    )::Float64
+    mt = sp.mode_table
+    mt === nothing && throw(ArgumentError("evaluate_vdf(::AbstractVector, ...) requires a compressed SparseModeTable species"))
+    Mx, My, Mz = sp.M
+    ξx = (Float64(vx) - Float64(sp.u[1])) / Float64(sp.alpha[1])
+    ξy = (Float64(vy) - Float64(sp.u[2])) / Float64(sp.alpha[2])
+    ξz = (Float64(vz) - Float64(sp.u[3])) / Float64(sp.alpha[3])
+
+    inv_sqrt_pi = inv(sqrt(pi))
+    sqrt2 = sqrt(2.0)
+    @inline function _fill_psi!(out::Vector{Float64}, ξ::Float64, M::Int)
+        M >= 1 || return
+        p0 = exp(-ξ * ξ) * inv_sqrt_pi
+        out[1] = p0
+        M >= 2 || return
+        p1 = sqrt2 * ξ * p0
+        out[2] = p1
+        prev, curr = p0, p1
+        @inbounds for j in 3:M
+            k = j - 1
+            nxt = sqrt(2.0 / k) * ξ * curr - sqrt((k - 1) / k) * prev
+            out[j] = nxt
+            prev, curr = curr, nxt
+        end
+    end
+
+    ψx = Vector{Float64}(undef, Mx)
+    ψy = Vector{Float64}(undef, My)
+    ψz = Vector{Float64}(undef, Mz)
+    _fill_psi!(ψx, ξx, Mx)
+    _fill_psi!(ψy, ξy, My)
+    _fill_psi!(ψz, ξz, Mz)
+
+    val = 0.0
+    @inbounds for h in 1:mt.n_modes
+        n, m, p = mt.modes[h]
+        val += Float64(C_vec[h]) * ψx[n + 1] * ψy[m + 1] * ψz[p + 1]
     end
     return val
 end

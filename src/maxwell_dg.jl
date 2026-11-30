@@ -11,7 +11,7 @@ moments `C_{0,0,0}`, `C_{1,0,0}`, `C_{0,1,0}`, `C_{0,0,1}` (Koshkarov Eqs. 68-69
 """
 function compute_moments!(
         fields::MaxwellFields{ND},
-        species_states::AbstractVector{<:SpeciesState{ND}},
+        species_states::AbstractVector{<:AbstractSpeciesState{ND}},
         grid::HermiteGrid{ND},
     ) where {ND}
     AMReX.set_val!(fields.rho, 0.0)
@@ -22,36 +22,68 @@ function compute_moments!(
 
     for st in species_states
         sp = st.species
-        Mx, My, Mz = sp.M
         q = Float64(sp.q)
         αx, αy, αz = Float64(sp.alpha[1]), Float64(sp.alpha[2]), Float64(sp.alpha[3])
         ux, uy, uz = Float64(sp.u[1]), Float64(sp.u[2]), Float64(sp.u[3])
         q_vol = q * αx * αy * αz
 
-        AMReX.each_fab(fields.rho) do mfi, vbx, rho_arr
-            gidx = Int(AMReX.grid_index(mfi))
-            patch = st.patches[st.patch_map[gidx]]
-            jx_arr = AMReX.array4(fields.Jx, mfi)
-            jy_arr = AMReX.array4(fields.Jy, mfi)
-            jz_arr = AMReX.array4(fields.Jz, mfi)
-            C = patch.C
-            rx, ry, rz = patch.rx, patch.ry, patch.rz
-            nx, ny, nz = length(rx), length(ry), length(rz)
-            nn = patch.n_nodes
-            @inbounds for kz in 1:nz, jy in 1:ny, ix in 1:nx
-                ig = first(rx) + ix - 1
-                jg = first(ry) + jy - 1
-                kg = first(rz) + kz - 1
-                for s in 1:nn
-                    c000 = Float64(C[1, 1, 1, s, ix, jy, kz])
-                    c100 = Mx >= 2 ? Float64(C[2, 1, 1, s, ix, jy, kz]) : 0.0
-                    c010 = My >= 2 ? Float64(C[1, 2, 1, s, ix, jy, kz]) : 0.0
-                    c001 = Mz >= 2 ? Float64(C[1, 1, 2, s, ix, jy, kz]) : 0.0
+        if st isa SpeciesState
+            Mx, My, Mz = sp.M
+            AMReX.each_fab(fields.rho) do mfi, vbx, rho_arr
+                gidx = Int(AMReX.grid_index(mfi))
+                patch = st.patches[st.patch_map[gidx]]
+                jx_arr = AMReX.array4(fields.Jx, mfi)
+                jy_arr = AMReX.array4(fields.Jy, mfi)
+                jz_arr = AMReX.array4(fields.Jz, mfi)
+                C = patch.C
+                rx, ry, rz = patch.rx, patch.ry, patch.rz
+                nx, ny, nz = length(rx), length(ry), length(rz)
+                nn = patch.n_nodes
+                @inbounds for kz in 1:nz, jy in 1:ny, ix in 1:nx
+                    ig = first(rx) + ix - 1
+                    jg = first(ry) + jy - 1
+                    kg = first(rz) + kz - 1
+                    for s in 1:nn
+                        c000 = Float64(C[1, 1, 1, s, ix, jy, kz])
+                        c100 = Mx >= 2 ? Float64(C[2, 1, 1, s, ix, jy, kz]) : 0.0
+                        c010 = My >= 2 ? Float64(C[1, 2, 1, s, ix, jy, kz]) : 0.0
+                        c001 = Mz >= 2 ? Float64(C[1, 1, 2, s, ix, jy, kz]) : 0.0
 
-                    rho_arr[ig, jg, kg, s] += q_vol * c000
-                    jx_arr[ig, jg, kg, s] += q_vol * (ux * c000 + αx * inv_sqrt2 * c100)
-                    jy_arr[ig, jg, kg, s] += q_vol * (uy * c000 + αy * inv_sqrt2 * c010)
-                    jz_arr[ig, jg, kg, s] += q_vol * (uz * c000 + αz * inv_sqrt2 * c001)
+                        rho_arr[ig, jg, kg, s] += q_vol * c000
+                        jx_arr[ig, jg, kg, s] += q_vol * (ux * c000 + αx * inv_sqrt2 * c100)
+                        jy_arr[ig, jg, kg, s] += q_vol * (uy * c000 + αy * inv_sqrt2 * c010)
+                        jz_arr[ig, jg, kg, s] += q_vol * (uz * c000 + αz * inv_sqrt2 * c001)
+                    end
+                end
+            end
+        else
+            tbl = st.table
+            i000, i100, i010, i001 = tbl.idx_000, tbl.idx_100, tbl.idx_010, tbl.idx_001
+            AMReX.each_fab(fields.rho) do mfi, vbx, rho_arr
+                gidx = Int(AMReX.grid_index(mfi))
+                patch = st.patches[st.patch_map[gidx]]
+                jx_arr = AMReX.array4(fields.Jx, mfi)
+                jy_arr = AMReX.array4(fields.Jy, mfi)
+                jz_arr = AMReX.array4(fields.Jz, mfi)
+                C = patch.C
+                rx, ry, rz = patch.rx, patch.ry, patch.rz
+                nx, ny, nz = length(rx), length(ry), length(rz)
+                nn = patch.n_nodes
+                @inbounds for kz in 1:nz, jy in 1:ny, ix in 1:nx
+                    ig = first(rx) + ix - 1
+                    jg = first(ry) + jy - 1
+                    kg = first(rz) + kz - 1
+                    for s in 1:nn
+                        c000 = i000 > 0 ? Float64(C[i000, s, ix, jy, kz]) : 0.0
+                        c100 = i100 > 0 ? Float64(C[i100, s, ix, jy, kz]) : 0.0
+                        c010 = i010 > 0 ? Float64(C[i010, s, ix, jy, kz]) : 0.0
+                        c001 = i001 > 0 ? Float64(C[i001, s, ix, jy, kz]) : 0.0
+
+                        rho_arr[ig, jg, kg, s] += q_vol * c000
+                        jx_arr[ig, jg, kg, s] += q_vol * (ux * c000 + αx * inv_sqrt2 * c100)
+                        jy_arr[ig, jg, kg, s] += q_vol * (uy * c000 + αy * inv_sqrt2 * c010)
+                        jz_arr[ig, jg, kg, s] += q_vol * (uz * c000 + αz * inv_sqrt2 * c001)
+                    end
                 end
             end
         end
@@ -83,7 +115,7 @@ function extract_hermite_moments!(
         pxy_mf::AMReX.JlMultiFab,
         pxz_mf::AMReX.JlMultiFab,
         pyz_mf::AMReX.JlMultiFab,
-        species_states::AbstractVector{<:SpeciesState{ND}},
+        species_states::AbstractVector{<:AbstractSpeciesState{ND}},
         grid::HermiteGrid{ND};
         pe_mf::Union{Nothing, AMReX.JlMultiFab} = nothing,
     ) where {ND}
@@ -98,7 +130,6 @@ function extract_hermite_moments!(
 
     for st in species_states
         sp = st.species
-        Mx, My, Mz = sp.M
         ms = Float64(sp.m)
         qs = Float64(sp.q)
         is_ele = qs < 0.0
@@ -106,6 +137,8 @@ function extract_hermite_moments!(
         ux, uy, uz = Float64(sp.u[1]), Float64(sp.u[2]), Float64(sp.u[3])
         vol = αx * αy * αz
         m_vol = ms * vol
+        Mx, My, Mz = sp.M
+        tbl = st isa SparseSpeciesState ? st.table : nothing
 
         AMReX.each_fab(rho_mf) do mfi, _, rho_arr
             gidx = Int(AMReX.grid_index(mfi))
@@ -130,16 +163,29 @@ function extract_hermite_moments!(
                 jg = first(ry) + jy - 1
                 kg = first(rz) + kz - 1
                 for s in 1:nn
-                    c000 = Float64(C[1, 1, 1, s, ix, jy, kz])
-                    c100 = Mx >= 2 ? Float64(C[2, 1, 1, s, ix, jy, kz]) : 0.0
-                    c010 = My >= 2 ? Float64(C[1, 2, 1, s, ix, jy, kz]) : 0.0
-                    c001 = Mz >= 2 ? Float64(C[1, 1, 2, s, ix, jy, kz]) : 0.0
-                    c200 = Mx >= 3 ? Float64(C[3, 1, 1, s, ix, jy, kz]) : 0.0
-                    c020 = My >= 3 ? Float64(C[1, 3, 1, s, ix, jy, kz]) : 0.0
-                    c002 = Mz >= 3 ? Float64(C[1, 1, 3, s, ix, jy, kz]) : 0.0
-                    c110 = (Mx >= 2 && My >= 2) ? Float64(C[2, 2, 1, s, ix, jy, kz]) : 0.0
-                    c101 = (Mx >= 2 && Mz >= 2) ? Float64(C[2, 1, 2, s, ix, jy, kz]) : 0.0
-                    c011 = (My >= 2 && Mz >= 2) ? Float64(C[1, 2, 2, s, ix, jy, kz]) : 0.0
+                    if tbl === nothing
+                        c000 = Float64(C[1, 1, 1, s, ix, jy, kz])
+                        c100 = Mx >= 2 ? Float64(C[2, 1, 1, s, ix, jy, kz]) : 0.0
+                        c010 = My >= 2 ? Float64(C[1, 2, 1, s, ix, jy, kz]) : 0.0
+                        c001 = Mz >= 2 ? Float64(C[1, 1, 2, s, ix, jy, kz]) : 0.0
+                        c200 = Mx >= 3 ? Float64(C[3, 1, 1, s, ix, jy, kz]) : 0.0
+                        c020 = My >= 3 ? Float64(C[1, 3, 1, s, ix, jy, kz]) : 0.0
+                        c002 = Mz >= 3 ? Float64(C[1, 1, 3, s, ix, jy, kz]) : 0.0
+                        c110 = (Mx >= 2 && My >= 2) ? Float64(C[2, 2, 1, s, ix, jy, kz]) : 0.0
+                        c101 = (Mx >= 2 && Mz >= 2) ? Float64(C[2, 1, 2, s, ix, jy, kz]) : 0.0
+                        c011 = (My >= 2 && Mz >= 2) ? Float64(C[1, 2, 2, s, ix, jy, kz]) : 0.0
+                    else
+                        c000 = tbl.idx_000 > 0 ? Float64(C[tbl.idx_000, s, ix, jy, kz]) : 0.0
+                        c100 = tbl.idx_100 > 0 ? Float64(C[tbl.idx_100, s, ix, jy, kz]) : 0.0
+                        c010 = tbl.idx_010 > 0 ? Float64(C[tbl.idx_010, s, ix, jy, kz]) : 0.0
+                        c001 = tbl.idx_001 > 0 ? Float64(C[tbl.idx_001, s, ix, jy, kz]) : 0.0
+                        c200 = tbl.idx_200 > 0 ? Float64(C[tbl.idx_200, s, ix, jy, kz]) : 0.0
+                        c020 = tbl.idx_020 > 0 ? Float64(C[tbl.idx_020, s, ix, jy, kz]) : 0.0
+                        c002 = tbl.idx_002 > 0 ? Float64(C[tbl.idx_002, s, ix, jy, kz]) : 0.0
+                        c110 = tbl.idx_110 > 0 ? Float64(C[tbl.idx_110, s, ix, jy, kz]) : 0.0
+                        c101 = tbl.idx_101 > 0 ? Float64(C[tbl.idx_101, s, ix, jy, kz]) : 0.0
+                        c011 = tbl.idx_011 > 0 ? Float64(C[tbl.idx_011, s, ix, jy, kz]) : 0.0
+                    end
 
                     nvx = ux * c000 + αx * inv_sqrt2 * c100
                     nvy = uy * c000 + αy * inv_sqrt2 * c010

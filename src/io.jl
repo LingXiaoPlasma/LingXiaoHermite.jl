@@ -66,32 +66,67 @@ function compute_diagnostics(sim)::SimulationDiagnostics
 
         loc_N = 0.0
         loc_K = 0.0
-        for patch in st.patches
-            C = patch.C
-            nx, ny, nz = length(patch.rx), length(patch.ry), length(patch.rz)
-            @inbounds for kz in 1:nz, jy in 1:ny, ix in 1:nx
-                for s in 1:nn
-                    ws = w_sp[s] * vol_x * αvol
-                    c000 = Float64(C[1, 1, 1, s, ix, jy, kz])
-                    c100 = Mx >= 2 ? Float64(C[2, 1, 1, s, ix, jy, kz]) : 0.0
-                    c010 = My >= 2 ? Float64(C[1, 2, 1, s, ix, jy, kz]) : 0.0
-                    c001 = Mz >= 2 ? Float64(C[1, 1, 2, s, ix, jy, kz]) : 0.0
-                    c200 = Mx >= 3 ? Float64(C[3, 1, 1, s, ix, jy, kz]) : 0.0
-                    c020 = My >= 3 ? Float64(C[1, 3, 1, s, ix, jy, kz]) : 0.0
-                    c002 = Mz >= 3 ? Float64(C[1, 1, 3, s, ix, jy, kz]) : 0.0
+        if st isa SpeciesState
+            for patch in st.patches
+                C = patch.C
+                nx, ny, nz = length(patch.rx), length(patch.ry), length(patch.rz)
+                @inbounds for kz in 1:nz, jy in 1:ny, ix in 1:nx
+                    for s in 1:nn
+                        ws = w_sp[s] * vol_x * αvol
+                        c000 = Float64(C[1, 1, 1, s, ix, jy, kz])
+                        c100 = Mx >= 2 ? Float64(C[2, 1, 1, s, ix, jy, kz]) : 0.0
+                        c010 = My >= 2 ? Float64(C[1, 2, 1, s, ix, jy, kz]) : 0.0
+                        c001 = Mz >= 2 ? Float64(C[1, 1, 2, s, ix, jy, kz]) : 0.0
+                        c200 = Mx >= 3 ? Float64(C[3, 1, 1, s, ix, jy, kz]) : 0.0
+                        c020 = My >= 3 ? Float64(C[1, 3, 1, s, ix, jy, kz]) : 0.0
+                        c002 = Mz >= 3 ? Float64(C[1, 1, 3, s, ix, jy, kz]) : 0.0
 
-                    loc_N += ws * c000
-                    vx_m = ux * c000 + αx * inv_sqrt2 * c100
-                    vy_m = uy * c000 + αy * inv_sqrt2 * c010
-                    vz_m = uz * c000 + αz * inv_sqrt2 * c001
-                    loc_px += ms * ws * vx_m
-                    loc_py += ms * ws * vy_m
-                    loc_pz += ms * ws * vz_m
+                        loc_N += ws * c000
+                        vx_m = ux * c000 + αx * inv_sqrt2 * c100
+                        vy_m = uy * c000 + αy * inv_sqrt2 * c010
+                        vz_m = uz * c000 + αz * inv_sqrt2 * c001
+                        loc_px += ms * ws * vx_m
+                        loc_py += ms * ws * vy_m
+                        loc_pz += ms * ws * vz_m
 
-                    v2_x = (ux^2 + 0.5 * αx^2) * c000 + sqrt2 * ux * αx * c100 + αx^2 * inv_sqrt2 * c200
-                    v2_y = (uy^2 + 0.5 * αy^2) * c000 + sqrt2 * uy * αy * c010 + αy^2 * inv_sqrt2 * c020
-                    v2_z = (uz^2 + 0.5 * αz^2) * c000 + sqrt2 * uz * αz * c001 + αz^2 * inv_sqrt2 * c002
-                    loc_K += 0.5 * ms * ws * (v2_x + v2_y + v2_z)
+                        v2_x = (ux^2 + 0.5 * αx^2) * c000 + sqrt2 * ux * αx * c100 + αx^2 * inv_sqrt2 * c200
+                        v2_y = (uy^2 + 0.5 * αy^2) * c000 + sqrt2 * uy * αy * c010 + αy^2 * inv_sqrt2 * c020
+                        v2_z = (uz^2 + 0.5 * αz^2) * c000 + sqrt2 * uz * αz * c001 + αz^2 * inv_sqrt2 * c002
+                        loc_K += 0.5 * ms * ws * (v2_x + v2_y + v2_z)
+                    end
+                end
+            end
+        else
+            tbl = st.table
+            i000, i100, i010, i001 = tbl.idx_000, tbl.idx_100, tbl.idx_010, tbl.idx_001
+            i200, i020, i002 = tbl.idx_200, tbl.idx_020, tbl.idx_002
+            for patch in st.patches
+                C = patch.C
+                nx, ny, nz = length(patch.rx), length(patch.ry), length(patch.rz)
+                @inbounds for kz in 1:nz, jy in 1:ny, ix in 1:nx
+                    for s in 1:nn
+                        ws = w_sp[s] * vol_x * αvol
+                        c000 = i000 > 0 ? Float64(C[i000, s, ix, jy, kz]) : 0.0
+                        c100 = i100 > 0 ? Float64(C[i100, s, ix, jy, kz]) : 0.0
+                        c010 = i010 > 0 ? Float64(C[i010, s, ix, jy, kz]) : 0.0
+                        c001 = i001 > 0 ? Float64(C[i001, s, ix, jy, kz]) : 0.0
+                        c200 = i200 > 0 ? Float64(C[i200, s, ix, jy, kz]) : 0.0
+                        c020 = i020 > 0 ? Float64(C[i020, s, ix, jy, kz]) : 0.0
+                        c002 = i002 > 0 ? Float64(C[i002, s, ix, jy, kz]) : 0.0
+
+                        loc_N += ws * c000
+                        vx_m = ux * c000 + αx * inv_sqrt2 * c100
+                        vy_m = uy * c000 + αy * inv_sqrt2 * c010
+                        vz_m = uz * c000 + αz * inv_sqrt2 * c001
+                        loc_px += ms * ws * vx_m
+                        loc_py += ms * ws * vy_m
+                        loc_pz += ms * ws * vz_m
+
+                        v2_x = (ux^2 + 0.5 * αx^2) * c000 + sqrt2 * ux * αx * c100 + αx^2 * inv_sqrt2 * c200
+                        v2_y = (uy^2 + 0.5 * αy^2) * c000 + sqrt2 * uy * αy * c010 + αy^2 * inv_sqrt2 * c020
+                        v2_z = (uz^2 + 0.5 * αz^2) * c000 + sqrt2 * uz * αz * c001 + αz^2 * inv_sqrt2 * c002
+                        loc_K += 0.5 * ms * ws * (v2_x + v2_y + v2_z)
+                    end
                 end
             end
         end
@@ -281,10 +316,18 @@ function write_hermite_plotfile(filename::AbstractString, sim; hdf5::Bool = fals
                 n_acc = 0.0; vx_acc = 0.0; vy_acc = 0.0; vz_acc = 0.0
                 for s in 1:nn
                     wt = w_sp[s] * inv_vol_ref * αvol
-                    c000 = Float64(C[1, 1, 1, s, ix, jy, kz])
-                    c100 = Mx >= 2 ? Float64(C[2, 1, 1, s, ix, jy, kz]) : 0.0
-                    c010 = My >= 2 ? Float64(C[1, 2, 1, s, ix, jy, kz]) : 0.0
-                    c001 = Mz >= 2 ? Float64(C[1, 1, 2, s, ix, jy, kz]) : 0.0
+                    if st isa SpeciesState
+                        c000 = Float64(C[1, 1, 1, s, ix, jy, kz])
+                        c100 = Mx >= 2 ? Float64(C[2, 1, 1, s, ix, jy, kz]) : 0.0
+                        c010 = My >= 2 ? Float64(C[1, 2, 1, s, ix, jy, kz]) : 0.0
+                        c001 = Mz >= 2 ? Float64(C[1, 1, 2, s, ix, jy, kz]) : 0.0
+                    else
+                        tbl = st.table
+                        c000 = tbl.idx_000 > 0 ? Float64(C[tbl.idx_000, s, ix, jy, kz]) : 0.0
+                        c100 = tbl.idx_100 > 0 ? Float64(C[tbl.idx_100, s, ix, jy, kz]) : 0.0
+                        c010 = tbl.idx_010 > 0 ? Float64(C[tbl.idx_010, s, ix, jy, kz]) : 0.0
+                        c001 = tbl.idx_001 > 0 ? Float64(C[tbl.idx_001, s, ix, jy, kz]) : 0.0
+                    end
                     n_acc += wt * c000
                     vx_acc += wt * (ux * c000 + αx * inv_sqrt2 * c100)
                     vy_acc += wt * (uy * c000 + αy * inv_sqrt2 * c010)

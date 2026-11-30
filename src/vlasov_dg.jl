@@ -49,9 +49,9 @@ struct _VlasovKernelParams{FT <: AbstractFloat, M}
     D::M
 end
 
-@inline _scatter_dg!(rhs::AbstractArray{FT, 7}, s_nodes::Tuple{}, dgs::Tuple{}, flux::FT, mp_off::Int, cs::Int, n::Int) where {FT} = nothing
+@inline _scatter_dg!(rhs::AbstractArray{FT}, s_nodes::Tuple{}, dgs::Tuple{}, flux::FT, mp_off::Int, cs::Int, n::Int) where {FT} = nothing
 @inline function _scatter_dg!(
-        rhs::AbstractArray{FT, 7},
+        rhs::AbstractArray{FT},
         s_nodes::Tuple,
         dgs::Tuple,
         flux::FT,
@@ -592,6 +592,31 @@ function _mask_vlasov_patch_rhs!(
             kz = k - kz0
             for s in 1:nn, p in 1:Mz, m in 1:My, n in 1:Mx
                 R[n, m, p, s, ix, jy, kz] = zero(FT)
+            end
+        end
+    end
+    return nothing
+end
+
+function _mask_vlasov_patch_rhs!(
+        R::Array{FT, 5},
+        active_mask::AMReX.JliMultiFab,
+        mfi,
+        rx::UnitRange{Int},
+        ry::UnitRange{Int},
+        rz::UnitRange{Int},
+    ) where {FT <: AbstractFloat}
+    cs_a = AMReX.iarray4(active_mask, mfi)
+    nh, nn = size(R, 1), size(R, 2)
+    ix0, jy0, kz0 = first(rx) - 1, first(ry) - 1, first(rz) - 1
+    @inbounds for k in rz, j in ry, i in rx
+        st_val = cs_a[i, j, k, 1]
+        if !Bit.is_kinetic_active(st_val) && !Bit.is_kinetic_buffer(st_val)
+            ix = i - ix0
+            jy = j - jy0
+            kz = k - kz0
+            for s in 1:nn, h in 1:nh
+                R[h, s, ix, jy, kz] = zero(FT)
             end
         end
     end
@@ -1264,6 +1289,757 @@ function _solve_vlasov_local_implicit!(
                     )
                     for idx in 1:nh
                         C[s_off + idx] = FT(gmres_sc.x[idx])
+                    end
+                end
+            end
+        end
+    end
+    return nothing
+end
+
+# ------------------------------------------------------------------------------
+# Compressed SparseSpeciesState Vlasov RHS & Node-Local Implicit Solver
+# ------------------------------------------------------------------------------
+
+@muladd @inline function _vlasov_sparse_cell_rhs!(
+        cell_id::Int,
+        rhs::Array{FT, 5},
+        C::Array{FT, 5},
+        crates::Vector{FT},
+        sidx::Vector{FT},
+        tbl::SparseModeTable,
+        x_lo_nbr::Array{FT, 4},
+        x_hi_nbr::Array{FT, 4},
+        y_lo_nbr,
+        y_hi_nbr,
+        z_lo_nbr,
+        z_hi_nbr,
+        ap_x::Vector{Matrix{FT}}, an_x::Vector{Matrix{FT}},
+        ap_y, an_y,
+        ap_z, an_z,
+        ex, ey, ez, bx, by, bz,
+        pr::_VlasovKernelParams{FT, M},
+        ::Val{ND}, ::Val{P}, ::Val{Mode} = Val(:full),
+    ) where {ND, FT <: AbstractFloat, P, M, Mode}
+    nx, ny, nz = pr.nx, pr.ny, pr.nz
+    rem1 = cell_id - 1
+    ix = rem1 % nx + 1
+    rem2 = rem1 ÷ nx
+    jy = rem2 % ny + 1
+    kz = rem2 ÷ ny + 1
+    ig = pr.ix0 + ix
+    jg = pr.jy0 + jy
+    kg = pr.kz0 + kz
+
+    nh = tbl.n_modes
+    nn = P^ND
+    cell_lin = (ix - 1) + nx * ((jy - 1) + ny * (kz - 1))
+    cell_off = cell_lin * nn * nh
+    sqrt2 = FT(sqrt(2.0))
+    modes = tbl.modes
+    xm, xp = tbl.xm, tbl.xp
+    ym, yp = tbl.ym, tbl.yp
+    zm, zp = tbl.zm, tbl.zp
+
+    if Mode === :full || Mode === :local
+        mm_yz, mp_yz, pm_yz = tbl.mm_yz, tbl.mp_yz, tbl.pm_yz
+        mm_xz, np_xz, pm_xz = tbl.mm_xz, tbl.np_xz, tbl.pm_xz
+        mm_yx, nm_yx, mn_yx = tbl.mm_yx, tbl.nm_yx, tbl.mn_yx
+        @inbounds for s in 1:nn
+            s_off = cell_off + (s - 1) * nh
+            Ex = FT(ex[ig, jg, kg, s]) * pr.qm_om
+            Ey = FT(ey[ig, jg, kg, s]) * pr.qm_om
+            Ez = FT(ez[ig, jg, kg, s]) * pr.qm_om
+            Bx = FT(bx[ig, jg, kg, s]) * pr.qm_om
+            By = FT(by[ig, jg, kg, s]) * pr.qm_om
+            Bz = FT(bz[ig, jg, kg, s]) * pr.qm_om
+
+            Ex_eff = (Ex + pr.uy * Bz - pr.uz * By) * pr.inv_αx
+            Ey_eff = (Ey + pr.uz * Bx - pr.ux * Bz) * pr.inv_αy
+            Ez_eff = (Ez + pr.ux * By - pr.uy * Bx) * pr.inv_αz
+            c_ex0 = sqrt2 * Ex_eff
+            c_ey0 = sqrt2 * Ey_eff
+            c_ez0 = sqrt2 * Ez_eff
+            has_Bx = Bx != zero(FT)
+            has_By = By != zero(FT)
+            has_Bz = Bz != zero(FT)
+
+            for h in 1:nh
+                n, m, p = modes[h]
+                acc = -crates[h] * C[s_off + h]
+                xm[h] > 0 && (acc += (c_ex0 * sidx[n + 1]) * C[s_off + xm[h]])
+                ym[h] > 0 && (acc += (c_ey0 * sidx[m + 1]) * C[s_off + ym[h]])
+                zm[h] > 0 && (acc += (c_ez0 * sidx[p + 1]) * C[s_off + zm[h]])
+                if has_Bx
+                    if mm_yz[h] > 0 && pr.diff_zy != zero(FT)
+                        acc += Bx * (sidx[m + 1] * sidx[p + 1] * pr.diff_zy) * C[s_off + mm_yz[h]]
+                    end
+                    mp_yz[h] > 0 && (acc += Bx * (sidx[m + 1] * sidx[p + 2] * pr.r_zy) * C[s_off + mp_yz[h]])
+                    pm_yz[h] > 0 && (acc -= Bx * (sidx[m + 2] * sidx[p + 1] * pr.r_yz) * C[s_off + pm_yz[h]])
+                end
+                if has_By
+                    if mm_xz[h] > 0 && pr.diff_xz != zero(FT)
+                        acc += By * (sidx[n + 1] * sidx[p + 1] * pr.diff_xz) * C[s_off + mm_xz[h]]
+                    end
+                    np_xz[h] > 0 && (acc += By * (sidx[n + 2] * sidx[p + 1] * pr.r_xz) * C[s_off + np_xz[h]])
+                    pm_xz[h] > 0 && (acc -= By * (sidx[n + 1] * sidx[p + 2] * pr.r_zx) * C[s_off + pm_xz[h]])
+                end
+                if has_Bz
+                    if mm_yx[h] > 0 && pr.diff_yx != zero(FT)
+                        acc += Bz * (sidx[n + 1] * sidx[m + 1] * pr.diff_yx) * C[s_off + mm_yx[h]]
+                    end
+                    nm_yx[h] > 0 && (acc += Bz * (sidx[n + 1] * sidx[m + 2] * pr.r_yx) * C[s_off + nm_yx[h]])
+                    mn_yx[h] > 0 && (acc -= Bz * (sidx[n + 2] * sidx[m + 1] * pr.r_xy) * C[s_off + mn_yx[h]])
+                end
+                rhs[s_off + h] = acc
+            end
+        end
+    else
+        @inbounds for s in 1:nn
+            s_off = cell_off + (s - 1) * nh
+            @simd for h in 1:nh
+                rhs[s_off + h] = zero(FT)
+            end
+        end
+    end
+
+    if Mode === :local
+        return nothing
+    end
+
+    # Spatial streaming along x
+    @inbounds begin
+        nf_x = ND == 1 ? 1 : P^(ND - 1)
+        has_xr = ix < nx
+        has_xl = ix > 1
+        ux = pr.ux
+        αx_sh = pr.αx_sh
+        fibs_x = tbl.fibers_x
+        for f in 1:nf_x
+            if P > 1
+                s_nodes = ntuple(ax -> _face_to_vol_node(1, ax, f, P, Val(ND)), Val(P))
+                for g in 1:P
+                    s_g = s_nodes[g]
+                    dgs = ntuple(ax -> pr.two_inv_dx * pr.D[ax, g], Val(P))
+                    s_g_off = cell_off + (s_g - 1) * nh
+                    for h in 1:nh
+                        n = modes[h][1]
+                        flux = ux * C[s_g_off + h]
+                        xm[h] > 0 && (flux += αx_sh * sidx[n + 1] * C[s_g_off + xm[h]])
+                        xp[h] > 0 && (flux += αx_sh * sidx[n + 2] * C[s_g_off + xp[h]])
+                        _scatter_dg!(rhs, s_nodes, dgs, flux, cell_off, nh, h)
+                    end
+                end
+            end
+            s_lo = _face_to_vol_node(1, 1, f, P, Val(ND))
+            s_hi = _face_to_vol_node(1, P, f, P, Val(ND))
+            hi_off = cell_off + (s_hi - 1) * nh
+            lo_off = cell_off + (s_lo - 1) * nh
+            r_cell_off = (cell_lin + 1) * nn * nh + (s_lo - 1) * nh
+            l_cell_off = (cell_lin - 1) * nn * nh + (s_hi - 1) * nh
+            nbr_x_off = ((f - 1) + nf_x * ((jy - 1) + ny * (kz - 1))) * nh
+            for fib in fibs_x
+                L = length(fib)
+                Ap = ap_x[L]; An = an_x[L]
+                for b in 1:L
+                    hb = fib[b]
+                    c_r = has_xr ? C[r_cell_off + hb] : x_hi_nbr[nbr_x_off + hb]
+                    c_l = has_xl ? C[l_cell_off + hb] : x_lo_nbr[nbr_x_off + hb]
+                    diff_r = -pr.fac_x_hi * (c_r - C[hi_off + hb])
+                    diff_l = pr.fac_x_lo * (c_l - C[lo_off + hb])
+                    for a in 1:L
+                        ha = fib[a]
+                        rhs[hi_off + ha] += An[a, b] * diff_r
+                        rhs[lo_off + ha] += Ap[a, b] * diff_l
+                    end
+                end
+            end
+        end
+    end
+
+    # Spatial streaming along y
+    if ND >= 2
+        @inbounds begin
+            nf_y = P^(ND - 1)
+            has_yr = jy < ny
+            has_yl = jy > 1
+            uy = pr.uy
+            αy_sh = pr.αy_sh
+            fibs_y = tbl.fibers_y
+            ynbr_base = nx * (kz - 1)
+            for f in 1:nf_y
+                if P > 1
+                    s_nodes = ntuple(ay -> _face_to_vol_node(2, ay, f, P, Val(ND)), Val(P))
+                    for g in 1:P
+                        s_g = s_nodes[g]
+                        dgs = ntuple(ay -> pr.two_inv_dy * pr.D[ay, g], Val(P))
+                        s_g_off = cell_off + (s_g - 1) * nh
+                        for h in 1:nh
+                            m = modes[h][2]
+                            flux = uy * C[s_g_off + h]
+                            ym[h] > 0 && (flux += αy_sh * sidx[m + 1] * C[s_g_off + ym[h]])
+                            yp[h] > 0 && (flux += αy_sh * sidx[m + 2] * C[s_g_off + yp[h]])
+                            _scatter_dg!(rhs, s_nodes, dgs, flux, cell_off, nh, h)
+                        end
+                    end
+                end
+                s_lo = _face_to_vol_node(2, 1, f, P, Val(ND))
+                s_hi = _face_to_vol_node(2, P, f, P, Val(ND))
+                hi_off = cell_off + (s_hi - 1) * nh
+                lo_off = cell_off + (s_lo - 1) * nh
+                r_cell_off = (cell_lin + nx) * nn * nh + (s_lo - 1) * nh
+                l_cell_off = (cell_lin - nx) * nn * nh + (s_hi - 1) * nh
+                nbr_y_off = ((f - 1) + nf_y * ((ix - 1) + ynbr_base)) * nh
+                for fib in fibs_y
+                    L = length(fib)
+                    Ap = ap_y[L]; An = an_y[L]
+                    for b in 1:L
+                        hb = fib[b]
+                        c_r = has_yr ? C[r_cell_off + hb] : y_hi_nbr[nbr_y_off + hb]
+                        c_l = has_yl ? C[l_cell_off + hb] : y_lo_nbr[nbr_y_off + hb]
+                        diff_r = -pr.fac_y_hi * (c_r - C[hi_off + hb])
+                        diff_l = pr.fac_y_lo * (c_l - C[lo_off + hb])
+                        for a in 1:L
+                            ha = fib[a]
+                            rhs[hi_off + ha] += An[a, b] * diff_r
+                            rhs[lo_off + ha] += Ap[a, b] * diff_l
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    # Spatial streaming along z
+    if ND == 3
+        @inbounds begin
+            nf_z = P * P
+            has_zr = kz < nz
+            has_zl = kz > 1
+            uz = pr.uz
+            αz_sh = pr.αz_sh
+            fibs_z = tbl.fibers_z
+            znbr_base = (ix - 1) + nx * (jy - 1)
+            for f in 1:nf_z
+                if P > 1
+                    s_nodes = ntuple(az -> _face_to_vol_node(3, az, f, P, Val(3)), Val(P))
+                    for g in 1:P
+                        s_g = s_nodes[g]
+                        dgs = ntuple(az -> pr.two_inv_dz * pr.D[az, g], Val(P))
+                        s_g_off = cell_off + (s_g - 1) * nh
+                        for h in 1:nh
+                            p = modes[h][3]
+                            flux = uz * C[s_g_off + h]
+                            zm[h] > 0 && (flux += αz_sh * sidx[p + 1] * C[s_g_off + zm[h]])
+                            zp[h] > 0 && (flux += αz_sh * sidx[p + 2] * C[s_g_off + zp[h]])
+                            _scatter_dg!(rhs, s_nodes, dgs, flux, cell_off, nh, h)
+                        end
+                    end
+                end
+                s_lo = _face_to_vol_node(3, 1, f, P, Val(3))
+                s_hi = _face_to_vol_node(3, P, f, P, Val(3))
+                hi_off = cell_off + (s_hi - 1) * nh
+                lo_off = cell_off + (s_lo - 1) * nh
+                r_cell_off = (cell_lin + nx * ny) * nn * nh + (s_lo - 1) * nh
+                l_cell_off = (cell_lin - nx * ny) * nn * nh + (s_hi - 1) * nh
+                nbr_z_off = ((f - 1) + nf_z * znbr_base) * nh
+                for fib in fibs_z
+                    L = length(fib)
+                    Ap = ap_z[L]; An = an_z[L]
+                    for b in 1:L
+                        hb = fib[b]
+                        c_r = has_zr ? C[r_cell_off + hb] : z_hi_nbr[nbr_z_off + hb]
+                        c_l = has_zl ? C[l_cell_off + hb] : z_lo_nbr[nbr_z_off + hb]
+                        diff_r = -pr.fac_z_hi * (c_r - C[hi_off + hb])
+                        diff_l = pr.fac_z_lo * (c_l - C[lo_off + hb])
+                        for a in 1:L
+                            ha = fib[a]
+                            rhs[hi_off + ha] += An[a, b] * diff_r
+                            rhs[lo_off + ha] += Ap[a, b] * diff_l
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return nothing
+end
+
+function _vlasov_sparse_patch_rhs!(
+        rhs::Array{FT, 5},
+        C::Array{FT, 5},
+        ex, ey, ez, bx, by, bz,
+        patch::SparseSpeciesPatch{ND, FT},
+        state::SparseSpeciesState{ND, FT},
+        basis::GLLBasis{P, FT},
+        inv_dx::NTuple{3, Float64},
+        wpe_wce::Float64,
+        ::Val{ND}, ::Val{P}, ::Val{Mode} = Val(:full),
+    ) where {ND, FT <: AbstractFloat, P, Mode}
+    sp = state.species
+    tbl = state.table
+    rx, ry, rz = patch.rx, patch.ry, patch.rz
+    nx, ny, nz = length(rx), length(ry), length(rz)
+    ix0, jy0, kz0 = first(rx) - 1, first(ry) - 1, first(rz) - 1
+
+    ux, uy, uz = sp.u[1], sp.u[2], sp.u[3]
+    αx, αy, αz = sp.alpha[1], sp.alpha[2], sp.alpha[3]
+    inv_sqrt2 = FT(inv(sqrt(2.0)))
+    αx_sh, αy_sh, αz_sh = αx * inv_sqrt2, αy * inv_sqrt2, αz * inv_sqrt2
+    inv_αx, inv_αy, inv_αz = inv(αx), inv(αy), inv(αz)
+    r_zy = αz * inv_αy; r_yz = αy * inv_αz; diff_zy = r_zy - r_yz
+    r_xz = αx * inv_αz; r_zx = αz * inv_αx; diff_xz = r_xz - r_zx
+    r_yx = αy * inv_αx; r_xy = αx * inv_αy; diff_yx = r_yx - r_xy
+
+    qm_om = FT((Float64(sp.q) / Float64(sp.m)) / wpe_wce)
+    w1_inv = basis.w_inv[1]
+    wP_inv = basis.w_inv[P]
+    two_inv_dx = FT(2.0 * inv_dx[1])
+    two_inv_dy = ND >= 2 ? FT(2.0 * inv_dx[2]) : zero(FT)
+    two_inv_dz = ND == 3 ? FT(2.0 * inv_dx[3]) : zero(FT)
+
+    pr = _VlasovKernelParams(
+        nx, ny, nz, ix0, jy0, kz0,
+        ux, uy, uz, αx_sh, αy_sh, αz_sh, inv_αx, inv_αy, inv_αz,
+        r_zy, r_yz, diff_zy, r_xz, r_zx, diff_xz, r_yx, r_xy, diff_yx,
+        qm_om, two_inv_dx, two_inv_dy, two_inv_dz,
+        two_inv_dx * w1_inv, two_inv_dx * wP_inv,
+        two_inv_dy * w1_inv, two_inv_dy * wP_inv,
+        two_inv_dz * w1_inv, two_inv_dz * wP_inv,
+        basis.D,
+    )
+
+    n_cells_tot = nx * ny * nz
+    crates = state.coll_rate_1d
+    sidx = sp.sqrt_idx
+    ap_x, an_x = state.A_pos_fib[1], state.A_neg_fib[1]
+    ap_y = ND >= 2 ? state.A_pos_fib[2] : nothing
+    an_y = ND >= 2 ? state.A_neg_fib[2] : nothing
+    ap_z = ND == 3 ? state.A_pos_fib[3] : nothing
+    an_z = ND == 3 ? state.A_neg_fib[3] : nothing
+    @_cpu_batch for cell_id in 1:n_cells_tot
+        _vlasov_sparse_cell_rhs!(
+            cell_id, rhs, C, crates, sidx, tbl,
+            patch.x_lo_nbr, patch.x_hi_nbr, patch.y_lo_nbr, patch.y_hi_nbr, patch.z_lo_nbr, patch.z_hi_nbr,
+            ap_x, an_x, ap_y, an_y, ap_z, an_z,
+            ex, ey, ez, bx, by, bz, pr, Val(ND), Val(P), Val(Mode),
+        )
+    end
+    return nothing
+end
+
+function vlasov_rhs!(
+        state::SparseSpeciesState{ND, FT},
+        fields::MaxwellFields{ND},
+        grid::HermiteGrid{ND},
+        basis::GLLBasis{P, FT};
+        wpe_wce::Float64 = 1.0,
+        bc_type::Symbol = :outflow,
+        ext_trace_bc_cb = nothing,
+        active_mask::Union{Nothing, AMReX.JliMultiFab} = nothing,
+    ) where {ND, FT <: AbstractFloat, P}
+    exchange_face_traces!(state, grid; bc_type = bc_type, ext_trace_bc_cb = ext_trace_bc_cb)
+    inv_dx = AMReX.inv_cell_sizes(grid, grid.coupling_level)
+    AMReX.each_fab(fields.Ex) do mfi, _, ex
+        gidx = Int(AMReX.grid_index(mfi))
+        patch = state.patches[state.patch_map[gidx]]
+        ey = AMReX.array4(fields.Ey, mfi)
+        ez = AMReX.array4(fields.Ez, mfi)
+        bx = AMReX.array4(fields.Bx, mfi)
+        by = AMReX.array4(fields.By, mfi)
+        bz = AMReX.array4(fields.Bz, mfi)
+        _vlasov_sparse_patch_rhs!(
+            patch.rhs, patch.C, ex, ey, ez, bx, by, bz,
+            patch, state, basis, inv_dx, wpe_wce, Val(ND), Val(P), Val(:full),
+        )
+        if active_mask !== nothing
+            _mask_vlasov_patch_rhs!(patch.rhs, active_mask, mfi, patch.rx, patch.ry, patch.rz)
+        end
+    end
+    return nothing
+end
+
+function vlasov_streaming_rhs!(
+        state::SparseSpeciesState{ND, FT},
+        grid::HermiteGrid{ND},
+        basis::GLLBasis{P, FT};
+        bc_type::Symbol = :outflow,
+        ext_trace_bc_cb = nothing,
+        active_mask::Union{Nothing, AMReX.JliMultiFab} = nothing,
+    ) where {ND, FT <: AbstractFloat, P}
+    exchange_face_traces!(state, grid; bc_type = bc_type, ext_trace_bc_cb = ext_trace_bc_cb)
+    inv_dx = AMReX.inv_cell_sizes(grid, grid.coupling_level)
+    if active_mask === nothing
+        for patch in state.patches
+            _vlasov_sparse_patch_rhs!(
+                patch.rhs, patch.C, nothing, nothing, nothing, nothing, nothing, nothing,
+                patch, state, basis, inv_dx, 1.0, Val(ND), Val(P), Val(:streaming),
+            )
+        end
+    else
+        AMReX.each_fab(active_mask) do mfi, _, _
+            gidx = Int(AMReX.grid_index(mfi))
+            patch = state.patches[state.patch_map[gidx]]
+            _vlasov_sparse_patch_rhs!(
+                patch.rhs, patch.C, nothing, nothing, nothing, nothing, nothing, nothing,
+                patch, state, basis, inv_dx, 1.0, Val(ND), Val(P), Val(:streaming),
+            )
+            _mask_vlasov_patch_rhs!(patch.rhs, active_mask, mfi, patch.rx, patch.ry, patch.rz)
+        end
+    end
+    return nothing
+end
+
+function vlasov_local_rhs!(
+        state::SparseSpeciesState{ND, FT},
+        fields::MaxwellFields{ND},
+        grid::HermiteGrid{ND};
+        wpe_wce::Float64 = 1.0,
+        active_mask::Union{Nothing, AMReX.JliMultiFab} = nothing,
+    ) where {ND, FT <: AbstractFloat}
+    P = grid.P
+    basis_dummy = gll_basis(Val(P), FT)
+    inv_dx = AMReX.inv_cell_sizes(grid, grid.coupling_level)
+    AMReX.each_fab(fields.Ex) do mfi, _, ex
+        gidx = Int(AMReX.grid_index(mfi))
+        patch = state.patches[state.patch_map[gidx]]
+        ey = AMReX.array4(fields.Ey, mfi)
+        ez = AMReX.array4(fields.Ez, mfi)
+        bx = AMReX.array4(fields.Bx, mfi)
+        by = AMReX.array4(fields.By, mfi)
+        bz = AMReX.array4(fields.Bz, mfi)
+        _vlasov_sparse_patch_rhs!(
+            patch.rhs, patch.C, ex, ey, ez, bx, by, bz,
+            patch, state, basis_dummy, inv_dx, wpe_wce, Val(ND), Val(P), Val(:local),
+        )
+        if active_mask !== nothing
+            _mask_vlasov_patch_rhs!(patch.rhs, active_mask, mfi, patch.rx, patch.ry, patch.rz)
+        end
+    end
+    return nothing
+end
+
+function _assemble_vlasov_sparse_local_matrix!(
+        A::Matrix{Float64},
+        Ex_raw::Float64, Ey_raw::Float64, Ez_raw::Float64,
+        Bx_raw::Float64, By_raw::Float64, Bz_raw::Float64,
+        state::SparseSpeciesState,
+        wpe_wce::Float64,
+        dt_gamma::Float64,
+    )
+    sp = state.species
+    tbl = state.table
+    nh = tbl.n_modes
+    modes = tbl.modes
+    sidx = sp.sqrt_idx
+    crates = state.coll_rate_1d
+
+    qm_om = (Float64(sp.q) / Float64(sp.m)) / wpe_wce
+    Ex, Ey, Ez = Ex_raw * qm_om, Ey_raw * qm_om, Ez_raw * qm_om
+    Bx, By, Bz = Bx_raw * qm_om, By_raw * qm_om, Bz_raw * qm_om
+    ux, uy, uz = Float64(sp.u[1]), Float64(sp.u[2]), Float64(sp.u[3])
+    αx, αy, αz = Float64(sp.alpha[1]), Float64(sp.alpha[2]), Float64(sp.alpha[3])
+    inv_αx, inv_αy, inv_αz = inv(αx), inv(αy), inv(αz)
+    r_zy = αz * inv_αy; r_yz = αy * inv_αz; diff_zy = r_zy - r_yz
+    r_xz = αx * inv_αz; r_zx = αz * inv_αx; diff_xz = r_xz - r_zx
+    r_yx = αy * inv_αx; r_xy = αx * inv_αy; diff_yx = r_yx - r_xy
+
+    sqrt2 = sqrt(2.0)
+    c_ex0 = sqrt2 * (Ex + uy * Bz - uz * By) * inv_αx
+    c_ey0 = sqrt2 * (Ey + uz * Bx - ux * Bz) * inv_αy
+    c_ez0 = sqrt2 * (Ez + ux * By - uy * Bx) * inv_αz
+    has_Bx = Bx != 0.0; has_By = By != 0.0; has_Bz = Bz != 0.0
+
+    fill!(A, 0.0)
+    xm, ym, zm = tbl.xm, tbl.ym, tbl.zm
+    mm_yz, mp_yz, pm_yz = tbl.mm_yz, tbl.mp_yz, tbl.pm_yz
+    mm_xz, np_xz, pm_xz = tbl.mm_xz, tbl.np_xz, tbl.pm_xz
+    mm_yx, nm_yx, mn_yx = tbl.mm_yx, tbl.nm_yx, tbl.mn_yx
+    @inbounds for h in 1:nh
+        n, m, p = modes[h]
+        A[h, h] = 1.0 + dt_gamma * Float64(crates[h])
+        xm[h] > 0 && c_ex0 != 0.0 && (A[h, xm[h]] -= dt_gamma * c_ex0 * Float64(sidx[n + 1]))
+        ym[h] > 0 && c_ey0 != 0.0 && (A[h, ym[h]] -= dt_gamma * c_ey0 * Float64(sidx[m + 1]))
+        zm[h] > 0 && c_ez0 != 0.0 && (A[h, zm[h]] -= dt_gamma * c_ez0 * Float64(sidx[p + 1]))
+        if has_Bx
+            mm_yz[h] > 0 && diff_zy != 0.0 && (A[h, mm_yz[h]] -= dt_gamma * Bx * Float64(sidx[m + 1] * sidx[p + 1]) * diff_zy)
+            mp_yz[h] > 0 && (A[h, mp_yz[h]] -= dt_gamma * Bx * Float64(sidx[m + 1] * sidx[p + 2]) * r_zy)
+            pm_yz[h] > 0 && (A[h, pm_yz[h]] += dt_gamma * Bx * Float64(sidx[m + 2] * sidx[p + 1]) * r_yz)
+        end
+        if has_By
+            mm_xz[h] > 0 && diff_xz != 0.0 && (A[h, mm_xz[h]] -= dt_gamma * By * Float64(sidx[n + 1] * sidx[p + 1]) * diff_xz)
+            np_xz[h] > 0 && (A[h, np_xz[h]] -= dt_gamma * By * Float64(sidx[n + 2] * sidx[p + 1]) * r_xz)
+            pm_xz[h] > 0 && (A[h, pm_xz[h]] += dt_gamma * By * Float64(sidx[n + 1] * sidx[p + 2]) * r_zx)
+        end
+        if has_Bz
+            mm_yx[h] > 0 && diff_yx != 0.0 && (A[h, mm_yx[h]] -= dt_gamma * Bz * Float64(sidx[n + 1] * sidx[m + 1]) * diff_yx)
+            nm_yx[h] > 0 && (A[h, nm_yx[h]] -= dt_gamma * Bz * Float64(sidx[n + 1] * sidx[m + 2]) * r_yx)
+            mn_yx[h] > 0 && (A[h, mn_yx[h]] += dt_gamma * Bz * Float64(sidx[n + 2] * sidx[m + 1]) * r_xy)
+        end
+    end
+    return A
+end
+
+@inline function _apply_vlasov_sparse_local_node!(
+        y::AbstractVector{Float64},
+        x::AbstractVector{Float64},
+        crates::Vector{FT},
+        sidx::Vector{FT},
+        tbl::SparseModeTable,
+        Ex::Float64, Ey::Float64, Ez::Float64,
+        Bx::Float64, By::Float64, Bz::Float64,
+        ux::Float64, uy::Float64, uz::Float64,
+        inv_αx::Float64, inv_αy::Float64, inv_αz::Float64,
+        r_zy::Float64, r_yz::Float64, diff_zy::Float64,
+        r_xz::Float64, r_zx::Float64, diff_xz::Float64,
+        r_yx::Float64, r_xy::Float64, diff_yx::Float64,
+        dt_gamma::Float64,
+    ) where {FT}
+    nh = tbl.n_modes
+    modes = tbl.modes
+    sqrt2 = sqrt(2.0)
+    c_ex0 = sqrt2 * (Ex + uy * Bz - uz * By) * inv_αx
+    c_ey0 = sqrt2 * (Ey + uz * Bx - ux * Bz) * inv_αy
+    c_ez0 = sqrt2 * (Ez + ux * By - uy * Bx) * inv_αz
+    has_Bx = Bx != 0.0; has_By = By != 0.0; has_Bz = Bz != 0.0
+    xm, ym, zm = tbl.xm, tbl.ym, tbl.zm
+    mm_yz, mp_yz, pm_yz = tbl.mm_yz, tbl.mp_yz, tbl.pm_yz
+    mm_xz, np_xz, pm_xz = tbl.mm_xz, tbl.np_xz, tbl.pm_xz
+    mm_yx, nm_yx, mn_yx = tbl.mm_yx, tbl.nm_yx, tbl.mn_yx
+
+    @inbounds for h in 1:nh
+        n, m, p = modes[h]
+        lx = -Float64(crates[h]) * x[h]
+        xm[h] > 0 && c_ex0 != 0.0 && (lx += c_ex0 * Float64(sidx[n + 1]) * x[xm[h]])
+        ym[h] > 0 && c_ey0 != 0.0 && (lx += c_ey0 * Float64(sidx[m + 1]) * x[ym[h]])
+        zm[h] > 0 && c_ez0 != 0.0 && (lx += c_ez0 * Float64(sidx[p + 1]) * x[zm[h]])
+        if has_Bx
+            mm_yz[h] > 0 && diff_zy != 0.0 && (lx += Bx * Float64(sidx[m + 1] * sidx[p + 1]) * diff_zy * x[mm_yz[h]])
+            mp_yz[h] > 0 && (lx += Bx * Float64(sidx[m + 1] * sidx[p + 2]) * r_zy * x[mp_yz[h]])
+            pm_yz[h] > 0 && (lx -= Bx * Float64(sidx[m + 2] * sidx[p + 1]) * r_yz * x[pm_yz[h]])
+        end
+        if has_By
+            mm_xz[h] > 0 && diff_xz != 0.0 && (lx += By * Float64(sidx[n + 1] * sidx[p + 1]) * diff_xz * x[mm_xz[h]])
+            np_xz[h] > 0 && (lx += By * Float64(sidx[n + 2] * sidx[p + 1]) * r_xz * x[np_xz[h]])
+            pm_xz[h] > 0 && (lx -= By * Float64(sidx[n + 1] * sidx[p + 2]) * r_zx * x[pm_xz[h]])
+        end
+        if has_Bz
+            mm_yx[h] > 0 && diff_yx != 0.0 && (lx += Bz * Float64(sidx[n + 1] * sidx[m + 1]) * diff_yx * x[mm_yx[h]])
+            nm_yx[h] > 0 && (lx += Bz * Float64(sidx[n + 1] * sidx[m + 2]) * r_yx * x[nm_yx[h]])
+            mn_yx[h] > 0 && (lx -= Bz * Float64(sidx[n + 2] * sidx[m + 1]) * r_xy * x[mn_yx[h]])
+        end
+        y[h] = x[h] - dt_gamma * lx
+    end
+    return y
+end
+
+function _gmres_vlasov_sparse_local!(
+        sc::_LocalGMRESScratch,
+        crates::Vector{FT}, sidx::Vector{FT}, tbl::SparseModeTable,
+        Ex::Float64, Ey::Float64, Ez::Float64,
+        Bx::Float64, By::Float64, Bz::Float64,
+        ux::Float64, uy::Float64, uz::Float64,
+        inv_αx::Float64, inv_αy::Float64, inv_αz::Float64,
+        r_zy::Float64, r_yz::Float64, diff_zy::Float64,
+        r_xz::Float64, r_zx::Float64, diff_xz::Float64,
+        r_yx::Float64, r_xy::Float64, diff_yx::Float64,
+        dt_gamma::Float64;
+        tol::Float64 = 1.0e-12,
+        max_restarts::Int = 20,
+    ) where {FT}
+    nh = tbl.n_modes
+    mmax = size(sc.H, 2)
+    b = sc.b; x = sc.x; inv_d = sc.inv_diag
+    @inbounds for idx in 1:nh
+        inv_d[idx] = 1.0 / (1.0 + dt_gamma * Float64(crates[idx]))
+        x[idx] = b[idx] * inv_d[idx]
+    end
+    thr = tol * max(1.0, norm(b))
+    for _ in 1:max_restarts
+        _apply_vlasov_sparse_local_node!(
+            sc.w, x, crates, sidx, tbl,
+            Ex, Ey, Ez, Bx, By, Bz, ux, uy, uz,
+            inv_αx, inv_αy, inv_αz, r_zy, r_yz, diff_zy, r_xz, r_zx, diff_xz, r_yx, r_xy, diff_yx,
+            dt_gamma,
+        )
+        @inbounds for idx in 1:nh
+            sc.r[idx] = b[idx] - sc.w[idx]
+        end
+        beta = norm(sc.r)
+        beta <= thr && return x
+        V = sc.V; H = sc.H; g = sc.g
+        fill!(g, 0.0); g[1] = beta
+        inv_b = inv(beta)
+        @inbounds for idx in 1:nh
+            V[idx, 1] = sc.r[idx] * inv_b
+        end
+        k_last = 0
+        for j in 1:mmax
+            @inbounds for idx in 1:nh
+                sc.z[idx] = V[idx, j] * inv_d[idx]
+            end
+            _apply_vlasov_sparse_local_node!(
+                sc.w, sc.z, crates, sidx, tbl,
+                Ex, Ey, Ez, Bx, By, Bz, ux, uy, uz,
+                inv_αx, inv_αy, inv_αz, r_zy, r_yz, diff_zy, r_xz, r_zx, diff_xz, r_yx, r_xy, diff_yx,
+                dt_gamma,
+            )
+            @inbounds for i in 1:j
+                s = 0.0
+                for idx in 1:nh
+                    s += V[idx, i] * sc.w[idx]
+                end
+                H[i, j] = s
+                for idx in 1:nh
+                    sc.w[idx] -= s * V[idx, i]
+                end
+            end
+            hn = norm(sc.w)
+            H[j + 1, j] = hn
+            if hn > 1.0e-30
+                inv_h = inv(hn)
+                @inbounds for idx in 1:nh
+                    V[idx, j + 1] = sc.w[idx] * inv_h
+                end
+            end
+            @inbounds for i in 1:(j - 1)
+                h1 = H[i, j]; h2 = H[i + 1, j]
+                H[i, j] = sc.cs[i] * h1 + sc.sn[i] * h2
+                H[i + 1, j] = -sc.sn[i] * h1 + sc.cs[i] * h2
+            end
+            hjj = H[j, j]; hj1 = H[j + 1, j]
+            denom = hypot(hjj, hj1)
+            c_j = denom > 0.0 ? hjj / denom : 1.0
+            s_j = denom > 0.0 ? hj1 / denom : 0.0
+            sc.cs[j] = c_j; sc.sn[j] = s_j
+            H[j, j] = c_j * hjj + s_j * hj1
+            H[j + 1, j] = 0.0
+            g1 = g[j]; g[j] = c_j * g1; g[j + 1] = -s_j * g1
+            k_last = j
+            abs(g[j + 1]) <= thr && break
+        end
+        @inbounds for i in k_last:-1:1
+            s = g[i]
+            for l in (i + 1):k_last
+                s -= H[i, l] * sc.y[l]
+            end
+            sc.y[i] = s / H[i, i]
+        end
+        @inbounds for j in 1:k_last
+            yj = sc.y[j]
+            for idx in 1:nh
+                x[idx] += yj * V[idx, j] * inv_d[idx]
+            end
+        end
+        abs(g[k_last + 1]) <= thr && return x
+    end
+    return x
+end
+
+function _solve_vlasov_local_implicit!(
+        state::SparseSpeciesState{ND, FT},
+        fields::MaxwellFields{ND},
+        grid::HermiteGrid{ND},
+        dt_gamma::Float64;
+        wpe_wce::Float64 = 1.0,
+        active_mask::Union{Nothing, AMReX.JliMultiFab} = nothing,
+    ) where {ND, FT <: AbstractFloat}
+    dt_gamma == 0.0 && return nothing
+    sp = state.species
+    tbl = state.table
+    nh = tbl.n_modes
+    modes = tbl.modes
+    xm, ym, zm = tbl.xm, tbl.ym, tbl.zm
+    crates = state.coll_rate_1d
+    sidx = sp.sqrt_idx
+    nn = grid.P^ND
+
+    qm_om = (Float64(sp.q) / Float64(sp.m)) / wpe_wce
+    ux, uy, uz = Float64(sp.u[1]), Float64(sp.u[2]), Float64(sp.u[3])
+    αx, αy, αz = Float64(sp.alpha[1]), Float64(sp.alpha[2]), Float64(sp.alpha[3])
+    inv_αx, inv_αy, inv_αz = inv(αx), inv(αy), inv(αz)
+    r_zy = αz * inv_αy; r_yz = αy * inv_αz; diff_zy = r_zy - r_yz
+    r_xz = αx * inv_αz; r_zx = αz * inv_αx; diff_xz = r_xz - r_zx
+    r_yx = αy * inv_αx; r_xy = αx * inv_αy; diff_yx = r_yx - r_xy
+    sqrt2 = sqrt(2.0)
+
+    A_buf = nh <= 256 ? zeros(Float64, nh, nh) : zeros(Float64, 0, 0)
+    rhs_buf = nh <= 256 ? zeros(Float64, nh) : zeros(Float64, 0)
+    gmres_sc = nh > 256 ? _LocalGMRESScratch(nh) : nothing
+
+    AMReX.each_fab(fields.Ex) do mfi, _, ex
+        gidx = Int(AMReX.grid_index(mfi))
+        patch = state.patches[state.patch_map[gidx]]
+        ey = AMReX.array4(fields.Ey, mfi)
+        ez = AMReX.array4(fields.Ez, mfi)
+        bx = AMReX.array4(fields.Bx, mfi)
+        by = AMReX.array4(fields.By, mfi)
+        bz = AMReX.array4(fields.Bz, mfi)
+        cs_a = active_mask !== nothing ? AMReX.iarray4(active_mask, mfi) : nothing
+        rx, ry, rz = patch.rx, patch.ry, patch.rz
+        nx, ny, nz = length(rx), length(ry), length(rz)
+        C = patch.C
+
+        @inbounds for kz in 1:nz, jy in 1:ny, ix in 1:nx
+            ig = first(rx) + ix - 1
+            jg = first(ry) + jy - 1
+            kg = first(rz) + kz - 1
+            if cs_a !== nothing
+                st_val = cs_a[ig, jg, kg, 1]
+                (!Bit.is_kinetic_active(st_val) && !Bit.is_kinetic_buffer(st_val)) && continue
+            end
+            cell_off = ((ix - 1) + nx * ((jy - 1) + ny * (kz - 1))) * nn * nh
+            for s in 1:nn
+                s_off = cell_off + (s - 1) * nh
+                Ex_r = Float64(ex[ig, jg, kg, s])
+                Ey_r = Float64(ey[ig, jg, kg, s])
+                Ez_r = Float64(ez[ig, jg, kg, s])
+                Bx_r = Float64(bx[ig, jg, kg, s])
+                By_r = Float64(by[ig, jg, kg, s])
+                Bz_r = Float64(bz[ig, jg, kg, s])
+
+                if Bx_r == 0.0 && By_r == 0.0 && Bz_r == 0.0
+                    if Ex_r == 0.0 && Ey_r == 0.0 && Ez_r == 0.0
+                        for h in 1:nh
+                            C[s_off + h] /= FT(1.0 + dt_gamma * Float64(crates[h]))
+                        end
+                    else
+                        c_ex0 = sqrt2 * (Ex_r * qm_om) * inv_αx
+                        c_ey0 = sqrt2 * (Ey_r * qm_om) * inv_αy
+                        c_ez0 = sqrt2 * (Ez_r * qm_om) * inv_αz
+                        for h in 1:nh
+                            n, m, p = modes[h]
+                            sum_off = 0.0
+                            xm[h] > 0 && c_ex0 != 0.0 && (sum_off += c_ex0 * Float64(sidx[n + 1]) * Float64(C[s_off + xm[h]]))
+                            ym[h] > 0 && c_ey0 != 0.0 && (sum_off += c_ey0 * Float64(sidx[m + 1]) * Float64(C[s_off + ym[h]]))
+                            zm[h] > 0 && c_ez0 != 0.0 && (sum_off += c_ez0 * Float64(sidx[p + 1]) * Float64(C[s_off + zm[h]]))
+                            C[s_off + h] = FT((Float64(C[s_off + h]) + dt_gamma * sum_off) / (1.0 + dt_gamma * Float64(crates[h])))
+                        end
+                    end
+                elseif nh <= 256
+                    for h in 1:nh
+                        rhs_buf[h] = Float64(C[s_off + h])
+                    end
+                    _assemble_vlasov_sparse_local_matrix!(A_buf, Ex_r, Ey_r, Ez_r, Bx_r, By_r, Bz_r, state, wpe_wce, dt_gamma)
+                    F = lu!(A_buf)
+                    ldiv!(F, rhs_buf)
+                    for h in 1:nh
+                        C[s_off + h] = FT(rhs_buf[h])
+                    end
+                else
+                    for h in 1:nh
+                        gmres_sc.b[h] = Float64(C[s_off + h])
+                    end
+                    _gmres_vlasov_sparse_local!(
+                        gmres_sc, crates, sidx, tbl,
+                        Ex_r * qm_om, Ey_r * qm_om, Ez_r * qm_om,
+                        Bx_r * qm_om, By_r * qm_om, Bz_r * qm_om,
+                        ux, uy, uz, inv_αx, inv_αy, inv_αz,
+                        r_zy, r_yz, diff_zy, r_xz, r_zx, diff_xz, r_yx, r_xy, diff_yx,
+                        dt_gamma,
+                    )
+                    for h in 1:nh
+                        C[s_off + h] = FT(gmres_sc.x[h])
                     end
                 end
             end

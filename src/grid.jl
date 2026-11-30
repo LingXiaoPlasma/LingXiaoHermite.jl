@@ -29,6 +29,8 @@ function HermiteGrid{ND}(
         is_periodic::NTuple{ND, Bool} = ntuple(_ -> true, Val(ND)),
         max_level::Int = 0,
         max_grid_size::Union{Int, NTuple{3, Int}} = 16,
+        refine_boxes::AbstractVector{<:NTuple{6, Real}} = NTuple{6, Float64}[],
+        n_error_buf::Int = 1,
     ) where {ND}
     1 <= ND <= 3 || throw(ArgumentError("Spatial dimension ND must be 1, 2, or 3, got $ND"))
     P >= 1 || throw(ArgumentError("P must be >= 1, got $P"))
@@ -44,7 +46,9 @@ function HermiteGrid{ND}(
     amr = build_amrcore(
         n_cells, plo, phi;
         max_level = max_level, is_periodic = per3,
-        max_grid_size = mgs, blocking_factor = 4, init = true,
+        max_grid_size = mgs, blocking_factor = 4,
+        n_error_buf = n_error_buf, refine_boxes = refine_boxes,
+        init = true,
     )
     geoms = cache_level_geometries(amr)
     dom_bounds = AMReX.bounds(AMReX.domain(geoms[1]))

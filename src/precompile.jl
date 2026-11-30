@@ -76,7 +76,7 @@ end
 
         for (ND, P) in ((1, 3), (2, 3))
             M = SMatrix{P, P, Float64, P * P}
-            SimT = HermiteSimulation{ND, Float64, P, M, M, NormalizedUnits}
+            SimT = HermiteSimulation{ND, Float64, P, M, M, NormalizedUnits, SpeciesState{ND, Float64}, Array{Float64, 7}}
             precompile(HermiteSimulation, ())
             precompile(step!, (SimT,))
             precompile(bs32_step!, (SimT, Float64))

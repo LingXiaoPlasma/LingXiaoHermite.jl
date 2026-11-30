@@ -9,12 +9,12 @@ Top-level simulation container for `LingXiaoHermite`, bundling the AMReX-backed
 `HermiteGrid`, `GLLBasis`, `MaxwellFields`, per-species `SpeciesState`s,
 time-stepping parameters, and `TimerOutput`.
 """
-mutable struct HermiteSimulation{ND, FT <: AbstractFloat, P, M, M64, U <: AbstractUnitSystem} <: AbstractPlasmaSimulation
+mutable struct HermiteSimulation{ND, FT <: AbstractFloat, P, M, M64, U <: AbstractUnitSystem, SS <: AbstractSpeciesState{ND, FT}, ArrT <: AbstractArray{FT}} <: AbstractPlasmaSimulation
     const grid::HermiteGrid{ND}
     const basis::GLLBasis{P, FT, M}
     const basis_f64::GLLBasis{P, Float64, M64}
     fields::MaxwellFields{ND}
-    species_states::Vector{SpeciesState{ND, FT}}
+    species_states::Vector{SS}
     t::Float64
     step::Int
     dt::Float64
@@ -32,7 +32,7 @@ mutable struct HermiteSimulation{ND, FT <: AbstractFloat, P, M, M64, U <: Abstra
     glm_ce_cr::Float64
     const chunk_h::Int
     const units::U
-    const rk_cache::RKStageCache{FT}
+    const rk_cache::RKStageCache{FT, ArrT}
     const timer::TimerOutput
 end
 
@@ -76,15 +76,27 @@ function HermiteSimulation(
     basis = gll_basis(Val(P), FT)
     basis_f64 = gll_basis(Val(P), Float64)
     fields = MaxwellFields(grid)
-    states = [SpeciesState(grid, sp; chunk_h = chunk_h) for sp in species]
+    all_dense = all(sp -> sp.mode_table === nothing, species)
+    all_sparse = all(sp -> sp.mode_table !== nothing, species)
+    if all_dense
+        states = SpeciesState{ND, FT}[SpeciesState(grid, sp; chunk_h = chunk_h) for sp in species]
+        ArrT = Array{FT, 7}
+    elseif all_sparse
+        states = SparseSpeciesState{ND, FT}[SparseSpeciesState(grid, sp; chunk_h = chunk_h) for sp in species]
+        ArrT = Array{FT, 5}
+    else
+        states = AbstractSpeciesState{ND, FT}[_make_species_state(grid, sp; chunk_h = chunk_h) for sp in species]
+        ArrT = AbstractArray{FT}
+    end
+    SS = eltype(states)
 
-    sim = HermiteSimulation{ND, FT, P, typeof(basis.D), typeof(basis_f64.D), typeof(units)}(
+    sim = HermiteSimulation{ND, FT, P, typeof(basis.D), typeof(basis_f64.D), typeof(units), SS, ArrT}(
         grid, basis, basis_f64, fields, states,
         0.0, 0, 0.0, Float64(cfl), Float64(wpe_wce),
         stepper, maxwell_flux, bc_type, adaptive_dt,
         Float64(rtol), Float64(atol),
         Float64(glm_ch), Float64(glm_cr), Float64(glm_ce), Float64(glm_ce_cr),
-        chunk_h, units, RKStageCache{FT}(), TimerOutput(),
+        chunk_h, units, RKStageCache{FT, ArrT}(), TimerOutput(),
     )
     sim.dt = compute_cfl_dt(sim)
     return sim
@@ -152,7 +164,7 @@ function LingXiaoBase.reallocate_fields!(sim::HermiteSimulation)
     grid.dom_bounds = AMReX.bounds(AMReX.domain(geom))
     grid.n_cells = (length(grid.dom_bounds[1]), length(grid.dom_bounds[2]), length(grid.dom_bounds[3]))
     sim.fields = MaxwellFields(grid)
-    sim.species_states = [SpeciesState(grid, st.species; chunk_h = sim.chunk_h) for st in sim.species_states]
+    sim.species_states = eltype(sim.species_states)[_make_species_state(grid, st.species; chunk_h = sim.chunk_h) for st in sim.species_states]
     empty!(sim.rk_cache.k_em)
     empty!(sim.rk_cache.k_sp)
     sim.rk_cache.fsal_valid[] = false
@@ -361,6 +373,54 @@ function _init_maxwellian_patch!(
     return nothing
 end
 
+function _init_maxwellian_patch!(
+        C::Array{FT, 5},
+        cx::Vector{Float64},
+        cy::Vector{Float64},
+        cz::Vector{Float64},
+        grid::HermiteGrid{ND},
+        ξ::SVector{P, Float64},
+        dx::NTuple{3, Float64},
+        rx::UnitRange{Int},
+        ry::UnitRange{Int},
+        rz::UnitRange{Int},
+        sp::HermiteSpecies{FT},
+        tbl::SparseModeTable,
+        dens_f::FD,
+        vx_f::FVX,
+        vy_f::FVY,
+        vz_f::FVZ,
+        vtx_f::FTX,
+        vty_f::FTY,
+        vtz_f::FTZ,
+    ) where {ND, FT <: AbstractFloat, P, FD, FVX, FVY, FVZ, FTX, FTY, FTZ}
+    Mx, My, Mz = sp.M
+    nn = P^ND
+    nx, ny, nz = length(rx), length(ry), length(rz)
+    ux, uy, uz = Float64(sp.u[1]), Float64(sp.u[2]), Float64(sp.u[3])
+    αx, αy, αz = Float64(sp.alpha[1]), Float64(sp.alpha[2]), Float64(sp.alpha[3])
+    nm = tbl.n_modes
+    modes = tbl.modes
+
+    @inbounds for kz in 1:nz, jy in 1:ny, ix in 1:nx
+        ig = first(rx) + ix - 1
+        jg = first(ry) + jy - 1
+        kg = first(rz) + kz - 1
+        for s in 1:nn
+            x, y, z = _node_xyz(grid, ξ, dx, ig, jg, kg, s)
+            dens = _eval_spatial(dens_f, x, y, z)
+            _fill_maxwellian_1d_coeffs!(cx, Mx, _eval_spatial(vx_f, x, y, z), _eval_spatial(vtx_f, x, y, z), ux, αx)
+            _fill_maxwellian_1d_coeffs!(cy, My, _eval_spatial(vy_f, x, y, z), _eval_spatial(vty_f, x, y, z), uy, αy)
+            _fill_maxwellian_1d_coeffs!(cz, Mz, _eval_spatial(vz_f, x, y, z), _eval_spatial(vtz_f, x, y, z), uz, αz)
+            for h in 1:nm
+                n, m, p = modes[h]
+                C[h, s, ix, jy, kz] = FT(dens * cz[p + 1] * cy[m + 1] * cx[n + 1])
+            end
+        end
+    end
+    return nothing
+end
+
 """
     init_maxwellian!(sim, species_idx::Int; density=1.0, Vx=0.0, Vy=0.0, Vz=0.0, vTx=nothing, vTy=nothing, vTz=nothing)
 
@@ -388,11 +448,21 @@ function init_maxwellian!(
     vTy_f = vTy === nothing ? Float64(sp.alpha[2]) / sqrt(2.0) : vTy
     vTz_f = vTz === nothing ? Float64(sp.alpha[3]) / sqrt(2.0) : vTz
 
-    for patch in st.patches
-        _init_maxwellian_patch!(
-            patch.C, cx, cy, cz, grid, ξ, dx, patch.rx, patch.ry, patch.rz, sp,
-            density, Vx, Vy, Vz, vTx_f, vTy_f, vTz_f,
-        )
+    if st isa SpeciesState
+        for patch in st.patches
+            _init_maxwellian_patch!(
+                patch.C, cx, cy, cz, grid, ξ, dx, patch.rx, patch.ry, patch.rz, sp,
+                density, Vx, Vy, Vz, vTx_f, vTy_f, vTz_f,
+            )
+        end
+    else
+        tbl = st.table
+        for patch in st.patches
+            _init_maxwellian_patch!(
+                patch.C, cx, cy, cz, grid, ξ, dx, patch.rx, patch.ry, patch.rz, sp, tbl,
+                density, Vx, Vy, Vz, vTx_f, vTy_f, vTz_f,
+            )
+        end
     end
     sim.rk_cache.fsal_valid[] = false
     return sim
@@ -409,14 +479,29 @@ function reverse_time_state!(sim::HermiteSimulation)
     for st in sim.species_states
         sp = st.species
         all(iszero, sp.u) || throw(ArgumentError("reverse_time_state! requires u == (0,0,0) for species :$(sp.name)"))
-        Mx, My, Mz = sp.M
-        for patch in st.patches
-            C = patch.C
-            nx, ny, nz = length(patch.rx), length(patch.ry), length(patch.rz)
-            @inbounds for kz in 1:nz, jy in 1:ny, ix in 1:nx, s in 1:patch.n_nodes
-                for p in 1:Mz, m in 1:My, n in 1:Mx
-                    if isodd((n - 1) + (m - 1) + (p - 1))
-                        C[n, m, p, s, ix, jy, kz] = -C[n, m, p, s, ix, jy, kz]
+        if st isa SpeciesState
+            Mx, My, Mz = sp.M
+            for patch in st.patches
+                C = patch.C
+                nx, ny, nz = length(patch.rx), length(patch.ry), length(patch.rz)
+                @inbounds for kz in 1:nz, jy in 1:ny, ix in 1:nx, s in 1:patch.n_nodes
+                    for p in 1:Mz, m in 1:My, n in 1:Mx
+                        if isodd((n - 1) + (m - 1) + (p - 1))
+                            C[n, m, p, s, ix, jy, kz] = -C[n, m, p, s, ix, jy, kz]
+                        end
+                    end
+                end
+            end
+        else
+            modes = st.table.modes
+            nm = st.table.n_modes
+            for patch in st.patches
+                C = patch.C
+                nx, ny, nz = length(patch.rx), length(patch.ry), length(patch.rz)
+                @inbounds for kz in 1:nz, jy in 1:ny, ix in 1:nx, s in 1:patch.n_nodes, h in 1:nm
+                    n, m, p = modes[h]
+                    if isodd(n + m + p)
+                        C[h, s, ix, jy, kz] = -C[h, s, ix, jy, kz]
                     end
                 end
             end
@@ -451,39 +536,85 @@ function remap_species_basis!(
 
     buf1 = zeros(Float64, Mx, My, Mz)
     buf2 = zeros(Float64, Mx, My, Mz)
-    for patch in st.patches
-        C = patch.C
-        nx, ny, nz = length(patch.rx), length(patch.ry), length(patch.rz)
-        nn = patch.n_nodes
-        @inbounds for kz in 1:nz, jy in 1:ny, ix in 1:nx, s in 1:nn
-            # Step 1: transform along n
-            for p in 1:Mz, m in 1:My, n2 in 1:Mx
-                acc = 0.0
-                for n1 in 1:Mx
-                    acc += Tx[n2, n1] * Float64(C[n1, m, p, s, ix, jy, kz])
+    if st isa SpeciesState
+        for patch in st.patches
+            C = patch.C
+            nx, ny, nz = length(patch.rx), length(patch.ry), length(patch.rz)
+            nn = patch.n_nodes
+            @inbounds for kz in 1:nz, jy in 1:ny, ix in 1:nx, s in 1:nn
+                for p in 1:Mz, m in 1:My, n2 in 1:Mx
+                    acc = 0.0
+                    for n1 in 1:Mx
+                        acc += Tx[n2, n1] * Float64(C[n1, m, p, s, ix, jy, kz])
+                    end
+                    buf1[n2, m, p] = acc
                 end
-                buf1[n2, m, p] = acc
+                for p in 1:Mz, m2 in 1:My, n in 1:Mx
+                    acc = 0.0
+                    for m1 in 1:My
+                        acc += Ty[m2, m1] * buf1[n, m1, p]
+                    end
+                    buf2[n, m2, p] = acc
+                end
+                for p2 in 1:Mz, m in 1:My, n in 1:Mx
+                    acc = 0.0
+                    for p1 in 1:Mz
+                        acc += Tz[p2, p1] * buf2[n, m, p1]
+                    end
+                    C[n, m, p2, s, ix, jy, kz] = FT(acc)
+                end
             end
-            # Step 2: transform along m
-            for p in 1:Mz, m2 in 1:My, n in 1:Mx
-                acc = 0.0
-                for m1 in 1:My
-                    acc += Ty[m2, m1] * buf1[n, m1, p]
+        end
+    else
+        tbl = st.table
+        modes = tbl.modes
+        nm = tbl.n_modes
+        buf0 = zeros(Float64, Mx, My, Mz)
+        for patch in st.patches
+            C = patch.C
+            nx, ny, nz = length(patch.rx), length(patch.ry), length(patch.rz)
+            nn = patch.n_nodes
+            @inbounds for kz in 1:nz, jy in 1:ny, ix in 1:nx, s in 1:nn
+                fill!(buf0, 0.0)
+                for h in 1:nm
+                    n, m, p = modes[h]
+                    buf0[n + 1, m + 1, p + 1] = Float64(C[h, s, ix, jy, kz])
                 end
-                buf2[n, m2, p] = acc
-            end
-            # Step 3: transform along p
-            for p2 in 1:Mz, m in 1:My, n in 1:Mx
-                acc = 0.0
-                for p1 in 1:Mz
-                    acc += Tz[p2, p1] * buf2[n, m, p1]
+                for p in 1:Mz, m in 1:My, n2 in 1:Mx
+                    acc = 0.0
+                    for n1 in 1:Mx
+                        acc += Tx[n2, n1] * buf0[n1, m, p]
+                    end
+                    buf1[n2, m, p] = acc
                 end
-                C[n, m, p2, s, ix, jy, kz] = FT(acc)
+                for p in 1:Mz, m2 in 1:My, n in 1:Mx
+                    acc = 0.0
+                    for m1 in 1:My
+                        acc += Ty[m2, m1] * buf1[n, m1, p]
+                    end
+                    buf2[n, m2, p] = acc
+                end
+                for p2 in 1:Mz, m in 1:My, n in 1:Mx
+                    acc = 0.0
+                    for p1 in 1:Mz
+                        acc += Tz[p2, p1] * buf2[n, m, p1]
+                    end
+                    buf1[n, m, p2] = acc
+                end
+                for h in 1:nm
+                    n, m, p = modes[h]
+                    C[h, s, ix, jy, kz] = FT(buf1[n + 1, m + 1, p + 1])
+                end
             end
         end
     end
 
     update_species_basis!(sp, u_new, alpha_new)
+    if st isa SparseSpeciesState
+        ap_fib, an_fib = build_fiber_streaming_matrices(sp.M, sp.u, sp.alpha)
+        st.A_pos_fib = ap_fib
+        st.A_neg_fib = an_fib
+    end
     sim.rk_cache.fsal_valid[] = false
     return sim
 end
@@ -530,26 +661,54 @@ function adapt_hermite_basis!(
         loc_vx = 0.0; loc_vy = 0.0; loc_vz = 0.0
         loc_v2x = 0.0; loc_v2y = 0.0; loc_v2z = 0.0
 
-        for patch in st.patches
-            C = patch.C
-            nx, ny, nz = length(patch.rx), length(patch.ry), length(patch.rz)
-            @inbounds for kz in 1:nz, jy in 1:ny, ix in 1:nx, s in 1:nn
-                ws = w_sp[s] * vol_x * αvol
-                c000 = Float64(C[1, 1, 1, s, ix, jy, kz])
-                c100 = Mx >= 2 ? Float64(C[2, 1, 1, s, ix, jy, kz]) : 0.0
-                c010 = My >= 2 ? Float64(C[1, 2, 1, s, ix, jy, kz]) : 0.0
-                c001 = Mz >= 2 ? Float64(C[1, 1, 2, s, ix, jy, kz]) : 0.0
-                c200 = Mx >= 3 ? Float64(C[3, 1, 1, s, ix, jy, kz]) : 0.0
-                c020 = My >= 3 ? Float64(C[1, 3, 1, s, ix, jy, kz]) : 0.0
-                c002 = Mz >= 3 ? Float64(C[1, 1, 3, s, ix, jy, kz]) : 0.0
+        if st isa SpeciesState
+            for patch in st.patches
+                C = patch.C
+                nx, ny, nz = length(patch.rx), length(patch.ry), length(patch.rz)
+                @inbounds for kz in 1:nz, jy in 1:ny, ix in 1:nx, s in 1:nn
+                    ws = w_sp[s] * vol_x * αvol
+                    c000 = Float64(C[1, 1, 1, s, ix, jy, kz])
+                    c100 = Mx >= 2 ? Float64(C[2, 1, 1, s, ix, jy, kz]) : 0.0
+                    c010 = My >= 2 ? Float64(C[1, 2, 1, s, ix, jy, kz]) : 0.0
+                    c001 = Mz >= 2 ? Float64(C[1, 1, 2, s, ix, jy, kz]) : 0.0
+                    c200 = Mx >= 3 ? Float64(C[3, 1, 1, s, ix, jy, kz]) : 0.0
+                    c020 = My >= 3 ? Float64(C[1, 3, 1, s, ix, jy, kz]) : 0.0
+                    c002 = Mz >= 3 ? Float64(C[1, 1, 3, s, ix, jy, kz]) : 0.0
 
-                loc_N += ws * c000
-                loc_vx += ws * (ux * c000 + αx * inv_sqrt2 * c100)
-                loc_vy += ws * (uy * c000 + αy * inv_sqrt2 * c010)
-                loc_vz += ws * (uz * c000 + αz * inv_sqrt2 * c001)
-                loc_v2x += ws * ((ux * ux + 0.5 * αx * αx) * c000 + sqrt2 * ux * αx * c100 + αx * αx * inv_sqrt2 * c200)
-                loc_v2y += ws * ((uy * uy + 0.5 * αy * αy) * c000 + sqrt2 * uy * αy * c010 + αy * αy * inv_sqrt2 * c020)
-                loc_v2z += ws * ((uz * uz + 0.5 * αz * αz) * c000 + sqrt2 * uz * αz * c001 + αz * αz * inv_sqrt2 * c002)
+                    loc_N += ws * c000
+                    loc_vx += ws * (ux * c000 + αx * inv_sqrt2 * c100)
+                    loc_vy += ws * (uy * c000 + αy * inv_sqrt2 * c010)
+                    loc_vz += ws * (uz * c000 + αz * inv_sqrt2 * c001)
+                    loc_v2x += ws * ((ux * ux + 0.5 * αx * αx) * c000 + sqrt2 * ux * αx * c100 + αx * αx * inv_sqrt2 * c200)
+                    loc_v2y += ws * ((uy * uy + 0.5 * αy * αy) * c000 + sqrt2 * uy * αy * c010 + αy * αy * inv_sqrt2 * c020)
+                    loc_v2z += ws * ((uz * uz + 0.5 * αz * αz) * c000 + sqrt2 * uz * αz * c001 + αz * αz * inv_sqrt2 * c002)
+                end
+            end
+        else
+            tbl = st.table
+            i000, i100, i010, i001 = tbl.idx_000, tbl.idx_100, tbl.idx_010, tbl.idx_001
+            i200, i020, i002 = tbl.idx_200, tbl.idx_020, tbl.idx_002
+            for patch in st.patches
+                C = patch.C
+                nx, ny, nz = length(patch.rx), length(patch.ry), length(patch.rz)
+                @inbounds for kz in 1:nz, jy in 1:ny, ix in 1:nx, s in 1:nn
+                    ws = w_sp[s] * vol_x * αvol
+                    c000 = i000 > 0 ? Float64(C[i000, s, ix, jy, kz]) : 0.0
+                    c100 = i100 > 0 ? Float64(C[i100, s, ix, jy, kz]) : 0.0
+                    c010 = i010 > 0 ? Float64(C[i010, s, ix, jy, kz]) : 0.0
+                    c001 = i001 > 0 ? Float64(C[i001, s, ix, jy, kz]) : 0.0
+                    c200 = i200 > 0 ? Float64(C[i200, s, ix, jy, kz]) : 0.0
+                    c020 = i020 > 0 ? Float64(C[i020, s, ix, jy, kz]) : 0.0
+                    c002 = i002 > 0 ? Float64(C[i002, s, ix, jy, kz]) : 0.0
+
+                    loc_N += ws * c000
+                    loc_vx += ws * (ux * c000 + αx * inv_sqrt2 * c100)
+                    loc_vy += ws * (uy * c000 + αy * inv_sqrt2 * c010)
+                    loc_vz += ws * (uz * c000 + αz * inv_sqrt2 * c001)
+                    loc_v2x += ws * ((ux * ux + 0.5 * αx * αx) * c000 + sqrt2 * ux * αx * c100 + αx * αx * inv_sqrt2 * c200)
+                    loc_v2y += ws * ((uy * uy + 0.5 * αy * αy) * c000 + sqrt2 * uy * αy * c010 + αy * αy * inv_sqrt2 * c020)
+                    loc_v2z += ws * ((uz * uz + 0.5 * αz * αz) * c000 + sqrt2 * uz * αz * c001 + αz * αz * inv_sqrt2 * c002)
+                end
             end
         end
 

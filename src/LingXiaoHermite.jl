@@ -17,18 +17,19 @@ using AMReX: AMReX, build_amrcore, cache_level_geometries, n_levels
 using JLD2: JLD2
 using LinearAlgebra: Diagonal, SymTridiagonal, dot, eigen, ldiv!, lu!, norm
 using LingXiaoBase: @_cpu_batch, AbstractAMReXGrid, AbstractCallback, AbstractPlasmaSimulation,
-    AbstractPlasmaSpecies, AbstractTimedObject, AbstractUnitSystem, Bit, GLLBasis,
-    LingXiaoBase, NormalizedUnits, cell_node_coord, gll_basis, ndim_spatial, node_index_1d,
+    AbstractPlasmaSpecies, AbstractTimedObject, AbstractUnitSystem, Bit, GLLBasis, GLLMortar,
+    LingXiaoBase, NormalizedUnits, cell_node_coord, gll_basis, gll_mortar, ndim_spatial, node_index_1d,
     node_index_2d, node_index_3d, reallocate_fields!, spatial_node_weights, step!,
     total_spatial_cells, units
 using LingXiaoIO: LingXiaoIO
 using MuladdMacro: @muladd
 using PrecompileTools: @compile_workload, @setup_workload
 using Printf: @printf, @sprintf
-using StaticArrays: SMatrix, SVector
+using StaticArrays: MMatrix, SMatrix, SVector
 using TimerOutputs: TimerOutput, @timeit, print_timer, reset_timer!
 using WriteVTK: WriteVTK
 
+include("mode_index.jl")
 include("hermite.jl")
 include("grid.jl")
 include("fields.jl")
@@ -38,16 +39,20 @@ include("vlasov_dg.jl")
 include("time_integration.jl")
 include("io.jl")
 include("simulation.jl")
+include("amr.jl")
 
-export GLLBasis, gll_basis, node_index_1d, node_index_2d, node_index_3d,
+export GLLBasis, GLLMortar, gll_basis, gll_mortar, node_index_1d, node_index_2d, node_index_3d,
     spatial_node_weights, cell_node_coord
+export AbstractModeIndexSet, TensorProductModes, TotalDegreeModes, HyperbolicCrossModes,
+    SparseModeTable, build_mode_table, build_fiber_streaming_matrices
 export AbstractCollisionModel, NoCollisions, KoshkarovCubicCollisions, HyperCollisions,
     HermiteSpecies, n_hermite, maxwellian_hermite_coeff, fill_maxwellian_1d_coeffs!,
     evaluate_vdf, build_streaming_matrices, build_collision_rates,
     hermite_basis_transform_matrix, update_species_basis!
 export HermiteGrid, ndim_spatial, n_levels, total_spatial_cells
 export MaxwellFields, fill_em_ghosts!
-export SpeciesPatch, SpeciesState, exchange_face_traces!
+export AbstractSpeciesState, SpeciesPatch, SpeciesState, SparseSpeciesPatch, SparseSpeciesState,
+    exchange_face_traces!
 export compute_moments!, extract_hermite_moments!, maxwell_rhs!
 export vlasov_rhs!, vlasov_streaming_rhs!, vlasov_local_rhs!, compute_rhs!, compute_explicit_rhs!
 export compute_cfl_dt, ssprk3_step!, bs32_step!, rk4_step!, rkf45_step!,
@@ -59,6 +64,9 @@ export SimulationDiagnostics, compute_diagnostics, write_hermite_plotfile,
 export HermiteSimulation, step!, run_simulation!, init_fields!,
     init_maxwellian!, init_whistler_1d3v!, init_tearing_2d3v!, init_orszag_tang_2d3v!,
     reverse_time_state!, remap_species_basis!, adapt_hermite_basis!, reallocate_fields!, units
+export prolongate_dg_element!, restrict_dg_element!, HermiteAMRHierarchy,
+    init_amr_fields!, init_amr_maxwellian!, regrid_hermite!,
+    compute_amr_cfl_dt, step_amr!, compute_amr_diagnostics
 
 include("precompile.jl")
 

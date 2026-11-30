@@ -59,7 +59,9 @@ function compute_cfl_dt(sim; cfl::Real = sim.cfl, include_plasma_stiffness::Bool
         sp = st.species
         r_s = dg_fac * sum(d -> Float64(sp.lambda_max[d]) * inv_dx[d], 1:ND)
         max_rate = max(max_rate, r_s)
-        if !isempty(sp.coll_rate)
+        if st isa SparseSpeciesState
+            !isempty(st.coll_rate_1d) && (max_coll = max(max_coll, Float64(maximum(st.coll_rate_1d))))
+        elseif !isempty(sp.coll_rate)
             max_coll = max(max_coll, Float64(maximum(sp.coll_rate)))
         end
     end
@@ -83,17 +85,18 @@ function compute_cfl_dt(sim; cfl::Real = sim.cfl, include_plasma_stiffness::Bool
             Nvx, Nvy, Nvz = sp.Nv
 
             c000_max = 0.0
-            for patch in st.patches
-                C = patch.C
-                Mx, My, Mz = sp.M
-                nh = Mx * My * Mz
-                nn = patch.n_nodes
-                ncells = length(patch.rx) * length(patch.ry) * length(patch.rz)
-                stride = nh
-                total_nodes = nn * ncells
-                @inbounds for k in 0:(total_nodes - 1)
-                    v = Float64(C[1 + k * stride])
-                    v > c000_max && (c000_max = v)
+            i000 = st isa SparseSpeciesState ? st.table.idx_000 : 1
+            if i000 > 0
+                stride = n_hermite(sp)
+                for patch in st.patches
+                    C = patch.C
+                    nn = patch.n_nodes
+                    ncells = length(patch.rx) * length(patch.ry) * length(patch.rz)
+                    total_nodes = nn * ncells
+                    @inbounds for k in 0:(total_nodes - 1)
+                        v = Float64(C[i000 + k * stride])
+                        v > c000_max && (c000_max = v)
+                    end
                 end
             end
             n_s_max = αvol * c000_max
@@ -174,7 +177,7 @@ end
 end
 
 function _combine_species_stage!(
-        C::Array{FT, 7}, C0::Array{FT, 7}, R::Array{FT, 7},
+        C::AbstractArray{FT}, C0::AbstractArray{FT}, R::AbstractArray{FT},
         af::FT, bf::FT, cf::FT,
     ) where {FT}
     n = length(C)
@@ -224,10 +227,10 @@ function _stage_combine!(sim, a::Float64, b::Float64, c_dt::Float64)
 end
 
 # Reusable multi-stage RK buffer cache (lazily populated on first step)
-struct RKStageCache{FT <: AbstractFloat}
+struct RKStageCache{FT <: AbstractFloat, ArrT <: AbstractArray{FT}}
     k_em::Vector{NTuple{6, AMReX.JlMultiFabAllocated}}
     k_glm::Vector{NTuple{2, AMReX.JlMultiFabAllocated}}
-    k_sp::Vector{Vector{Vector{Array{FT, 7}}}}
+    k_sp::Vector{Vector{Vector{ArrT}}}
     err_buf::Vector{Float64}
     cfl_buf::Vector{Float64}
     fsal_valid::Base.RefValue{Bool}
@@ -235,15 +238,17 @@ struct RKStageCache{FT <: AbstractFloat}
     fsal_t::Base.RefValue{Float64}
 end
 
-RKStageCache{FT}() where {FT <: AbstractFloat} =
-    RKStageCache{FT}(
+RKStageCache{FT, ArrT}() where {FT <: AbstractFloat, ArrT <: AbstractArray{FT}} =
+    RKStageCache{FT, ArrT}(
         NTuple{6, AMReX.JlMultiFabAllocated}[],
         NTuple{2, AMReX.JlMultiFabAllocated}[],
-        Vector{Vector{Array{FT, 7}}}[],
+        Vector{Vector{ArrT}}[],
         zeros(Float64, 2),
         zeros(Float64, 4),
         Ref(false), Ref(-1), Ref(NaN),
     )
+
+RKStageCache{FT}() where {FT <: AbstractFloat} = RKStageCache{FT, Array{FT, 7}}()
 
 # Clone a 6-tuple of MultiFabs and per-species arrays for multi-stage RK methods
 function _alloc_em_stage(grid::HermiteGrid, nn::Int)
@@ -254,8 +259,16 @@ function _alloc_glm_stage(grid::HermiteGrid, nn::Int)
     return ntuple(_ -> _alloc_em_mf(grid, nn, 0), Val(2))
 end
 
-function _alloc_sp_stage(species_states)
-    return [[similar(p.C) for p in st.patches] for st in species_states]
+function _alloc_sp_stage(species_states::Vector{SpeciesState{ND, FT}}) where {ND, FT}
+    return Vector{Array{FT, 7}}[Array{FT, 7}[similar(p.C) for p in st.patches] for st in species_states]
+end
+
+function _alloc_sp_stage(species_states::Vector{SparseSpeciesState{ND, FT}}) where {ND, FT}
+    return Vector{Array{FT, 5}}[Array{FT, 5}[similar(p.C) for p in st.patches] for st in species_states]
+end
+
+function _alloc_sp_stage(species_states::AbstractVector{<:AbstractSpeciesState{ND, FT}}) where {ND, FT}
+    return Vector{AbstractArray{FT}}[AbstractArray{FT}[similar(p.C) for p in st.patches] for st in species_states]
 end
 
 function _ensure_rk_stages!(sim, n::Int)
@@ -315,8 +328,8 @@ end
 end
 
 function _set_species_from_stages!(
-        C::Array{FT, 7}, C0::Array{FT, 7},
-        ks::NTuple{M, Array{FT, 7}}, ws::NTuple{M, FT},
+        C::AbstractArray{FT}, C0::AbstractArray{FT},
+        ks::Tuple, ws::NTuple{M, FT},
     ) where {M, FT}
     n = length(C)
     if n >= 4096

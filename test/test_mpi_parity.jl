@@ -82,6 +82,46 @@ try
         dm1 = compute_diagnostics(sim_m3e1)
         @test abs(dm1.particle_numbers[1] - dm0.particle_numbers[1]) / dm0.particle_numbers[1] < 1.0e-12
         @test dm1.divB_l2 < 0.25 * dm0.divB_l2
+
+        # M3E.2: Compressed SparseSpeciesState & 2-level HermiteAMRHierarchy on 2 MPI ranks
+        sp_sparse = HermiteSpecies(
+            :e; q = -1.0, m = 1.0, mode_set = TotalDegreeModes(4),
+            u = (0.0, 0.0, 0.0), alpha = (0.25, 0.25, 0.25),
+            collisions = KoshkarovCubicCollisions(0.5),
+        )
+        sim_sp = HermiteSimulation(;
+            dim = 1, N_cells = (8,), x_bounds = ((0.0, 2π),),
+            species = [sp_sparse], P = 3, max_grid_size = 4, wpe_wce = 2.0, stepper = :ssprk3,
+        )
+        init_fields!(sim_sp; Bx = 1.0, By = (x, y, z) -> 0.04 * sin(x), Ez = (x, y, z) -> 0.02 * cos(x))
+        init_maxwellian!(sim_sp, 1; density = (x, y, z) -> 1.0 + 0.04 * cos(x), Vz = (x, y, z) -> 0.02 * sin(x))
+        dsp0 = compute_diagnostics(sim_sp)
+        for _ in 1:6
+            step!(sim_sp; dt = 0.005)
+        end
+        dsp1 = compute_diagnostics(sim_sp)
+        @test abs(dsp1.particle_numbers[1] - dsp0.particle_numbers[1]) / dsp0.particle_numbers[1] < 1.0e-12
+        @test abs(dsp1.total_energy - dsp0.total_energy) / dsp0.total_energy < 1.0e-5
+
+        grid_amr = HermiteGrid{2}(
+            (8, 8), ((0.0, 2π), (0.0, 2π));
+            P = 2, is_periodic = (true, true), max_level = 1, max_grid_size = 4,
+            refine_boxes = [(1.5, 1.5, 0.0, 4.7, 4.7, 1.0)],
+        )
+        sp_amr_dense = HermiteSpecies(
+            :e; q = -1.0, m = 1.0, Nv = (4, 4, 4),
+            u = (0.0, 0.0, 0.0), alpha = (0.25, 0.25, 0.25),
+        )
+        hier = HermiteAMRHierarchy(grid_amr; species = [sp_amr_dense], wpe_wce = 1.0, stepper = :ssprk3)
+        init_amr_fields!(hier; Bz = 1.0, By = (x, y, z) -> 0.02 * sin(x))
+        init_amr_maxwellian!(hier, 1; density = 1.0, Vz = (x, y, z) -> 0.02 * cos(x) * cos(y))
+        damr0 = compute_amr_diagnostics(hier)
+        @test length(hier.levels) == 2
+        step_amr!(hier; dt = 0.002, subcycle = true)
+        damr1 = compute_amr_diagnostics(hier)
+        @test abs(damr1.particle_numbers[1] - damr0.particle_numbers[1]) / damr0.particle_numbers[1] < 1.0e-6
+        regrid_hermite!(hier; criterion = :current, threshold = 1.0e6)
+        @test length(hier.levels) == 1
     end
 finally
     AMReX.amrex_finalize()
