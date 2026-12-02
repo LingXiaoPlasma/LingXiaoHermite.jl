@@ -40,6 +40,7 @@ include("time_integration.jl")
 include("io.jl")
 include("simulation.jl")
 include("amr.jl")
+include("gpu_hooks.jl")
 
 export GLLBasis, GLLMortar, gll_basis, gll_mortar, node_index_1d, node_index_2d, node_index_3d,
     spatial_node_weights, cell_node_coord

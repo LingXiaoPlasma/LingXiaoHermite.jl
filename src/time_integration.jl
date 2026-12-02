@@ -69,7 +69,7 @@ function compute_cfl_dt(sim; cfl::Real = sim.cfl, include_plasma_stiffness::Bool
     dt = Float64(cfl) / max(max_rate, 1.0e-30)
 
     if include_plasma_stiffness
-        max_E, max_B = _scan_max_EB2!(sim.rk_cache.cfl_buf, sim.fields)
+        max_E, max_B = grid.is_gpu ? _gpu_scan_max_EB(grid, sim.fields) : _scan_max_EB2!(sim.rk_cache.cfl_buf, sim.fields)
         inv_om = 1.0 / max(sim.wpe_wce, 1.0e-30)
         wp2_sum = 0.0
         max_rot = 0.0
@@ -87,15 +87,19 @@ function compute_cfl_dt(sim; cfl::Real = sim.cfl, include_plasma_stiffness::Bool
             c000_max = 0.0
             i000 = st isa SparseSpeciesState ? st.table.idx_000 : 1
             if i000 > 0
-                stride = n_hermite(sp)
-                for patch in st.patches
-                    C = patch.C
-                    nn = patch.n_nodes
-                    ncells = length(patch.rx) * length(patch.ry) * length(patch.rz)
-                    total_nodes = nn * ncells
-                    @inbounds for k in 0:(total_nodes - 1)
-                        v = Float64(C[i000 + k * stride])
-                        v > c000_max && (c000_max = v)
+                if grid.is_gpu
+                    c000_max = _gpu_max_c000(grid, st, i000)
+                else
+                    stride = n_hermite(sp)
+                    for patch in st.patches
+                        C = patch.C
+                        nn = patch.n_nodes
+                        ncells = length(patch.rx) * length(patch.ry) * length(patch.rz)
+                        total_nodes = nn * ncells
+                        @inbounds for k in 0:(total_nodes - 1)
+                            v = Float64(C[i000 + k * stride])
+                            v > c000_max && (c000_max = v)
+                        end
                     end
                 end
             end
@@ -195,6 +199,10 @@ end
 
 # U = a * U0 + b * U + c * dt * RHS
 function _stage_combine!(sim, a::Float64, b::Float64, c_dt::Float64)
+    if sim.grid.is_gpu
+        _gpu_stage_combine!(sim.grid, sim, a, b, c_dt)
+        return nothing
+    end
     em = _em_tuple(sim.fields)
     em0 = _em0_tuple(sim.fields)
     rhs = _em_rhs_tuple(sim.fields)
@@ -259,12 +267,12 @@ function _alloc_glm_stage(grid::HermiteGrid, nn::Int)
     return ntuple(_ -> _alloc_em_mf(grid, nn, 0), Val(2))
 end
 
-function _alloc_sp_stage(species_states::Vector{SpeciesState{ND, FT}}) where {ND, FT}
-    return Vector{Array{FT, 7}}[Array{FT, 7}[similar(p.C) for p in st.patches] for st in species_states]
+function _alloc_sp_stage(species_states::Vector{SpeciesState{ND, FT, A7, A6}}) where {ND, FT, A7, A6}
+    return Vector{A7}[A7[similar(p.C) for p in st.patches] for st in species_states]
 end
 
-function _alloc_sp_stage(species_states::Vector{SparseSpeciesState{ND, FT}}) where {ND, FT}
-    return Vector{Array{FT, 5}}[Array{FT, 5}[similar(p.C) for p in st.patches] for st in species_states]
+function _alloc_sp_stage(species_states::Vector{SparseSpeciesState{ND, FT, A5, A4}}) where {ND, FT, A5, A4}
+    return Vector{A5}[A5[similar(p.C) for p in st.patches] for st in species_states]
 end
 
 function _alloc_sp_stage(species_states::AbstractVector{<:AbstractSpeciesState{ND, FT}}) where {ND, FT}
@@ -346,6 +354,10 @@ end
 
 # Set U = U0 + sum_m (w_m * dt) * k_m
 function _set_from_stages!(sim, dt::Float64, weights::NTuple{M, Float64}, k_em_list, k_sp_list) where {M}
+    if sim.grid.is_gpu
+        _gpu_set_from_stages!(sim.grid, sim, dt, weights, k_em_list, k_sp_list)
+        return nothing
+    end
     em = _em_tuple(sim.fields)
     em0 = _em0_tuple(sim.fields)
     nn = sim.fields.n_nodes
@@ -370,6 +382,10 @@ function _set_from_stages!(sim, dt::Float64, weights::NTuple{M, Float64}, k_em_l
 end
 
 function _set_glm_from_stages!(sim, dt::Float64, weights::NTuple{M, Float64}, k_glm_list) where {M}
+    if sim.grid.is_gpu
+        _gpu_set_glm_from_stages!(sim.grid, sim, dt, weights, k_glm_list)
+        return nothing
+    end
     glm = _glm_tuple(sim.fields)
     glm0 = _glm0_tuple(sim.fields)
     nn = sim.fields.n_nodes
@@ -388,14 +404,14 @@ end
 Advance `sim` by `dt` using the 3-stage 3rd-order Strong-Stability-Preserving
 Runge-Kutta (Shu-Osher) method.
 """
-function ssprk3_step!(
+function _ssprk3_step_impl!(
         sim,
-        dt::Float64;
-        ext_em_bc_cb = nothing,
-        ext_trace_bc_cb = nothing,
-        rhs_post_cb = nothing,
-        active_mask::Union{Nothing, AMReX.JliMultiFab} = nothing,
-    )
+        dt::Float64,
+        ext_em_bc_cb,
+        ext_trace_bc_cb,
+        rhs_post_cb,
+        active_mask::Union{Nothing, AMReX.JliMultiFab},
+    )::Float64
     _save_base_state!(sim)
 
     # Stage 1: U^(1) = U^n + dt * F(U^n)
@@ -414,6 +430,22 @@ function ssprk3_step!(
     sim.t += dt
     sim.step += 1
     return dt
+end
+
+function ssprk3_step!(
+        sim,
+        dt::Float64;
+        ext_em_bc_cb = nothing,
+        ext_trace_bc_cb = nothing,
+        rhs_post_cb = nothing,
+        active_mask::Union{Nothing, AMReX.JliMultiFab} = nothing,
+    )::Float64
+    if sim.grid.is_gpu && !_IN_GPU_STREAM[]
+        return _with_gpu_stream(sim.grid; sync_on_exit = true) do
+            _ssprk3_step_impl!(sim, dt, ext_em_bc_cb, ext_trace_bc_cb, rhs_post_cb, active_mask)
+        end
+    end
+    return _ssprk3_step_impl!(sim, dt, ext_em_bc_cb, ext_trace_bc_cb, rhs_post_cb, active_mask)
 end
 
 """
@@ -452,6 +484,12 @@ end
         active_mask::Union{Nothing, AMReX.JliMultiFab} = nothing,
     )::Float64
     compute_rhs!(sim; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb, active_mask = active_mask)
+    if sim.grid.is_gpu
+        return _gpu_bs32_adaptive_error_norm(
+            sim.grid, sim, dt_try, rtol, atol,
+            k1_em, k2_em, k3_em, k1_sp, k2_sp, k3_sp,
+        )
+    end
     rhs_em = _em_rhs_tuple(sim.fields)
     em = _em_tuple(sim.fields)
     em0 = _em0_tuple(sim.fields)
@@ -547,6 +585,13 @@ end
         k1_em, k3_em, k4_em, k5_em, k6_em,
         k1_sp, k3_sp, k4_sp, k5_sp, k6_sp,
     )::Float64
+    if sim.grid.is_gpu
+        return _gpu_rkf45_error_norm(
+            sim.grid, sim, dt_try, rtol, atol,
+            k1_em, k3_em, k4_em, k5_em, k6_em,
+            k1_sp, k3_sp, k4_sp, k5_sp, k6_sp,
+        )
+    end
     em = _em_tuple(sim.fields)
     em0 = _em0_tuple(sim.fields)
     nn = sim.fields.n_nodes
@@ -606,6 +651,25 @@ function bs32_step!(
         ext_trace_bc_cb = nothing,
         rhs_post_cb = nothing,
         active_mask::Union{Nothing, AMReX.JliMultiFab} = nothing,
+    )::Float64
+    if sim.grid.is_gpu && !_IN_GPU_STREAM[]
+        return _with_gpu_stream(sim.grid; sync_on_exit = true) do
+            _bs32_step_impl!(sim, dt, adaptive, rtol, atol, ext_em_bc_cb, ext_trace_bc_cb, rhs_post_cb, active_mask)
+        end
+    end
+    return _bs32_step_impl!(sim, dt, adaptive, rtol, atol, ext_em_bc_cb, ext_trace_bc_cb, rhs_post_cb, active_mask)
+end
+
+function _bs32_step_impl!(
+        sim,
+        dt::Float64,
+        adaptive::Bool,
+        rtol::Float64,
+        atol::Float64,
+        ext_em_bc_cb,
+        ext_trace_bc_cb,
+        rhs_post_cb,
+        active_mask::Union{Nothing, AMReX.JliMultiFab},
     )::Float64
     k_em, k_sp = _ensure_rk_stages!(sim, 3)
     k1_em, k2_em, k3_em = k_em[1], k_em[2], k_em[3]
@@ -696,7 +760,23 @@ function rk4_step!(
         ext_trace_bc_cb = nothing,
         rhs_post_cb = nothing,
         active_mask::Union{Nothing, AMReX.JliMultiFab} = nothing,
-    )
+    )::Float64
+    if sim.grid.is_gpu && !_IN_GPU_STREAM[]
+        return _with_gpu_stream(sim.grid; sync_on_exit = true) do
+            _rk4_step_impl!(sim, dt, ext_em_bc_cb, ext_trace_bc_cb, rhs_post_cb, active_mask)
+        end
+    end
+    return _rk4_step_impl!(sim, dt, ext_em_bc_cb, ext_trace_bc_cb, rhs_post_cb, active_mask)
+end
+
+function _rk4_step_impl!(
+        sim,
+        dt::Float64,
+        ext_em_bc_cb,
+        ext_trace_bc_cb,
+        rhs_post_cb,
+        active_mask::Union{Nothing, AMReX.JliMultiFab},
+    )::Float64
     k_em, k_sp = _ensure_rk_stages!(sim, 4)
     k1_em, k2_em, k3_em, k4_em = k_em[1], k_em[2], k_em[3], k_em[4]
     k1_sp, k2_sp, k3_sp, k4_sp = k_sp[1], k_sp[2], k_sp[3], k_sp[4]
@@ -758,6 +838,25 @@ function rkf45_step!(
         ext_trace_bc_cb = nothing,
         rhs_post_cb = nothing,
         active_mask::Union{Nothing, AMReX.JliMultiFab} = nothing,
+    )::Float64
+    if sim.grid.is_gpu && !_IN_GPU_STREAM[]
+        return _with_gpu_stream(sim.grid; sync_on_exit = true) do
+            _rkf45_step_impl!(sim, dt, adaptive, rtol, atol, ext_em_bc_cb, ext_trace_bc_cb, rhs_post_cb, active_mask)
+        end
+    end
+    return _rkf45_step_impl!(sim, dt, adaptive, rtol, atol, ext_em_bc_cb, ext_trace_bc_cb, rhs_post_cb, active_mask)
+end
+
+function _rkf45_step_impl!(
+        sim,
+        dt::Float64,
+        adaptive::Bool,
+        rtol::Float64,
+        atol::Float64,
+        ext_em_bc_cb,
+        ext_trace_bc_cb,
+        rhs_post_cb,
+        active_mask::Union{Nothing, AMReX.JliMultiFab},
     )::Float64
     k_em, k_sp = _ensure_rk_stages!(sim, 6)
     k1_em, k2_em, k3_em, k4_em, k5_em, k6_em = k_em[1], k_em[2], k_em[3], k_em[4], k_em[5], k_em[6]
@@ -897,6 +996,69 @@ are integrated explicitly while node-local stiff Lorentz acceleration `(E + v ×
 and artificial collisions are integrated implicitly per GLL node with zero MPI
 communication inside the implicit solves.
 """
+function _imex_diff_scale!(
+        grid::HermiteGrid, K::AbstractArray{FT}, C::AbstractArray{FT}, inv_ft::FT,
+    ) where {FT}
+    if grid.is_gpu
+        _gpu_imex_diff_scale!(grid, K, C, Float64(inv_ft))
+        return nothing
+    end
+    @inbounds @simd for idx in eachindex(C)
+        K[idx] = (C[idx] - K[idx]) * inv_ft
+    end
+    return nothing
+end
+
+function _imex_add_save!(
+        grid::HermiteGrid, C::AbstractArray{FT}, K::AbstractArray{FT}, R::AbstractArray{FT}, dt1g_ft::FT,
+    ) where {FT}
+    if grid.is_gpu
+        _gpu_imex_add_save!(grid, C, K, R, Float64(dt1g_ft))
+        return nothing
+    end
+    @inbounds @simd for idx in eachindex(C)
+        c_rhs = C[idx] + dt1g_ft * K[idx]
+        C[idx] = c_rhs
+        R[idx] = c_rhs
+    end
+    return nothing
+end
+
+function _imex_add2!(
+        grid::HermiteGrid, C::AbstractArray{FT}, K1::AbstractArray{FT}, K2::AbstractArray{FT}, w1::FT, w2::FT,
+    ) where {FT}
+    if grid.is_gpu
+        _gpu_imex_add2!(grid, C, K1, K2, Float64(w1), Float64(w2))
+        return nothing
+    end
+    @inbounds @simd for idx in eachindex(C)
+        C[idx] += w1 * K1[idx] + w2 * K2[idx]
+    end
+    return nothing
+end
+
+function _strang_midpoint_update!(grid::HermiteGrid, C::AbstractArray{FT}, C0::AbstractArray{FT}) where {FT}
+    if grid.is_gpu
+        _gpu_strang_midpoint_update!(grid, C, C0)
+        return nothing
+    end
+    @inbounds @simd for idx in eachindex(C)
+        C[idx] = 2 * C[idx] - C0[idx]
+    end
+    return nothing
+end
+
+function _strang_sdirk_update!(grid::HermiteGrid, C::AbstractArray{FT}, C0::AbstractArray{FT}, f_ft::FT) where {FT}
+    if grid.is_gpu
+        _gpu_strang_sdirk_update!(grid, C, C0, Float64(f_ft))
+        return nothing
+    end
+    @inbounds @simd for idx in eachindex(C)
+        C[idx] = C0[idx] + f_ft * (C[idx] - C0[idx])
+    end
+    return nothing
+end
+
 function imex_ars222_step!(
         sim,
         dt::Float64;
@@ -905,9 +1067,26 @@ function imex_ars222_step!(
         rhs_post_cb = nothing,
         active_mask::Union{Nothing, AMReX.JliMultiFab} = nothing,
     )::Float64
+    if sim.grid.is_gpu && !_IN_GPU_STREAM[]
+        return _with_gpu_stream(sim.grid; sync_on_exit = true) do
+            _imex_ars222_step_impl!(sim, dt, ext_em_bc_cb, ext_trace_bc_cb, rhs_post_cb, active_mask)
+        end
+    end
+    return _imex_ars222_step_impl!(sim, dt, ext_em_bc_cb, ext_trace_bc_cb, rhs_post_cb, active_mask)
+end
+
+function _imex_ars222_step_impl!(
+        sim,
+        dt::Float64,
+        ext_em_bc_cb,
+        ext_trace_bc_cb,
+        rhs_post_cb,
+        active_mask::Union{Nothing, AMReX.JliMultiFab},
+    )::Float64
     γ = 1.0 - inv(sqrt(2.0))
     δ = 1.0 - 1.0 / (2.0 * γ)
     use_glm = sim.glm_ch > 0.0 || sim.glm_ce > 0.0
+    grid = sim.grid
 
     k_em, k_sp = _ensure_rk_stages!(sim, 5)
     kE1_em, kE2_em, kE3_em = k_em[1], k_em[2], k_em[3]
@@ -934,15 +1113,10 @@ function imex_ars222_step!(
         for (p, patch) in enumerate(st.patches)
             copyto!(kI1_sp[s][p], patch.C)
         end
-        _solve_vlasov_local_implicit!(st, sim.fields, sim.grid, dt_g; wpe_wce = sim.wpe_wce, active_mask = active_mask)
+        _solve_vlasov_local_implicit!(st, sim.fields, grid, dt_g; wpe_wce = sim.wpe_wce, active_mask = active_mask)
         for (p, patch) in enumerate(st.patches)
             C = patch.C
-            K = kI1_sp[s][p]
-            FT = eltype(C)
-            inv_ft = FT(inv_dt_g)
-            @inbounds @simd for idx in eachindex(C)
-                K[idx] = (C[idx] - K[idx]) * inv_ft
-            end
+            _imex_diff_scale!(grid, kI1_sp[s][p], C, eltype(C)(inv_dt_g))
         end
     end
 
@@ -966,25 +1140,12 @@ function imex_ars222_step!(
     for (s, st) in enumerate(sim.species_states)
         for (p, patch) in enumerate(st.patches)
             C = patch.C
-            K = kI1_sp[s][p]
-            R = kI2_sp[s][p]
-            FT = eltype(C)
-            dt1g_ft = FT(dt_1g)
-            @inbounds @simd for idx in eachindex(C)
-                c_rhs = C[idx] + dt1g_ft * K[idx]
-                C[idx] = c_rhs
-                R[idx] = c_rhs
-            end
+            _imex_add_save!(grid, C, kI1_sp[s][p], kI2_sp[s][p], eltype(C)(dt_1g))
         end
-        _solve_vlasov_local_implicit!(st, sim.fields, sim.grid, dt_g; wpe_wce = sim.wpe_wce, active_mask = active_mask)
+        _solve_vlasov_local_implicit!(st, sim.fields, grid, dt_g; wpe_wce = sim.wpe_wce, active_mask = active_mask)
         for (p, patch) in enumerate(st.patches)
             C = patch.C
-            K = kI2_sp[s][p]
-            FT = eltype(C)
-            inv_ft = FT(inv_dt_g)
-            @inbounds @simd for idx in eachindex(C)
-                K[idx] = (C[idx] - K[idx]) * inv_ft
-            end
+            _imex_diff_scale!(grid, kI2_sp[s][p], C, eltype(C)(inv_dt_g))
         end
     end
 
@@ -1003,14 +1164,8 @@ function imex_ars222_step!(
     use_glm && _set_glm_from_stages!(sim, dt, (1.0 - γ, γ), (k_glm[2], k_glm[3]))
     for (s, st) in enumerate(sim.species_states), (p, patch) in enumerate(st.patches)
         C = patch.C
-        K1 = kI1_sp[s][p]
-        K2 = kI2_sp[s][p]
         FT = eltype(C)
-        w1 = FT((1.0 - γ) * dt)
-        w2 = FT(γ * dt)
-        @inbounds @simd for idx in eachindex(C)
-            C[idx] += w1 * K1[idx] + w2 * K2[idx]
-        end
+        _imex_add2!(grid, C, kI1_sp[s][p], kI2_sp[s][p], FT((1.0 - γ) * dt), FT(γ * dt))
     end
 
     sim.rk_cache.fsal_valid[] = false
@@ -1066,6 +1221,23 @@ function strang_imex_step!(
         rhs_post_cb = nothing,
         active_mask::Union{Nothing, AMReX.JliMultiFab} = nothing,
     )::Float64
+    if sim.grid.is_gpu && !_IN_GPU_STREAM[]
+        return _with_gpu_stream(sim.grid; sync_on_exit = true) do
+            _strang_imex_step_impl!(sim, dt, local_scheme, ext_em_bc_cb, ext_trace_bc_cb, rhs_post_cb, active_mask)
+        end
+    end
+    return _strang_imex_step_impl!(sim, dt, local_scheme, ext_em_bc_cb, ext_trace_bc_cb, rhs_post_cb, active_mask)
+end
+
+function _strang_imex_step_impl!(
+        sim,
+        dt::Float64,
+        local_scheme::Symbol,
+        ext_em_bc_cb,
+        ext_trace_bc_cb,
+        rhs_post_cb,
+        active_mask::Union{Nothing, AMReX.JliMultiFab},
+    )::Float64
     local_scheme in (:midpoint, :sdirk2, :backward_euler) ||
         throw(ArgumentError("Unsupported local_scheme :$local_scheme (use :midpoint, :sdirk2, or :backward_euler)"))
     use_glm = sim.glm_ch > 0.0 || sim.glm_ce > 0.0
@@ -1080,22 +1252,19 @@ function strang_imex_step!(
     )
 
     # 2. Node-local implicit full step
+    grid = sim.grid
     if local_scheme === :backward_euler
         for st in sim.species_states
-            _solve_vlasov_local_implicit!(st, sim.fields, sim.grid, dt; wpe_wce = sim.wpe_wce, active_mask = active_mask)
+            _solve_vlasov_local_implicit!(st, sim.fields, grid, dt; wpe_wce = sim.wpe_wce, active_mask = active_mask)
         end
     elseif local_scheme === :midpoint
         for st in sim.species_states
             for patch in st.patches
                 copyto!(patch.C0, patch.C)
             end
-            _solve_vlasov_local_implicit!(st, sim.fields, sim.grid, 0.5 * dt; wpe_wce = sim.wpe_wce, active_mask = active_mask)
+            _solve_vlasov_local_implicit!(st, sim.fields, grid, 0.5 * dt; wpe_wce = sim.wpe_wce, active_mask = active_mask)
             for patch in st.patches
-                C = patch.C
-                C0 = patch.C0
-                @inbounds @simd for idx in eachindex(C)
-                    C[idx] = 2 * C[idx] - C0[idx]
-                end
+                _strang_midpoint_update!(grid, patch.C, patch.C0)
             end
         end
     else # :sdirk2
@@ -1105,17 +1274,12 @@ function strang_imex_step!(
             for patch in st.patches
                 copyto!(patch.C0, patch.C)
             end
-            _solve_vlasov_local_implicit!(st, sim.fields, sim.grid, γ * dt; wpe_wce = sim.wpe_wce, active_mask = active_mask)
+            _solve_vlasov_local_implicit!(st, sim.fields, grid, γ * dt; wpe_wce = sim.wpe_wce, active_mask = active_mask)
             for patch in st.patches
                 C = patch.C
-                C0 = patch.C0
-                FT = eltype(C)
-                f_ft = FT(fac_1g)
-                @inbounds @simd for idx in eachindex(C)
-                    C[idx] = C0[idx] + f_ft * (C[idx] - C0[idx])
-                end
+                _strang_sdirk_update!(grid, C, patch.C0, eltype(C)(fac_1g))
             end
-            _solve_vlasov_local_implicit!(st, sim.fields, sim.grid, γ * dt; wpe_wce = sim.wpe_wce, active_mask = active_mask)
+            _solve_vlasov_local_implicit!(st, sim.fields, grid, γ * dt; wpe_wce = sim.wpe_wce, active_mask = active_mask)
         end
     end
 

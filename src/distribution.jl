@@ -21,7 +21,9 @@ Layout:
   hold the exterior face values at patch boundaries populated by
   `exchange_face_traces!`.
 """
-struct SpeciesPatch{ND, FT <: AbstractFloat} <: _AbstractSpeciesPatch{ND, FT}
+struct SpeciesPatch{
+        ND, FT <: AbstractFloat, A7 <: AbstractArray{FT, 7}, A6 <: AbstractArray{FT, 6},
+    } <: _AbstractSpeciesPatch{ND, FT}
     grid_idx::Int
     rx::UnitRange{Int}
     ry::UnitRange{Int}
@@ -29,16 +31,40 @@ struct SpeciesPatch{ND, FT <: AbstractFloat} <: _AbstractSpeciesPatch{ND, FT}
     P::Int
     n_nodes::Int
     n_face::Int
-    C::Array{FT, 7}
-    C0::Array{FT, 7}
-    rhs::Array{FT, 7}
+    C::A7
+    C0::A7
+    rhs::A7
     # Exterior face traces at patch boundaries: (Mx, My, Mz, n_face, n_t1, n_t2)
-    x_lo_nbr::Array{FT, 6}
-    x_hi_nbr::Array{FT, 6}
-    y_lo_nbr::Array{FT, 6}
-    y_hi_nbr::Array{FT, 6}
-    z_lo_nbr::Array{FT, 6}
-    z_hi_nbr::Array{FT, 6}
+    x_lo_nbr::A6
+    x_hi_nbr::A6
+    y_lo_nbr::A6
+    y_hi_nbr::A6
+    z_lo_nbr::A6
+    z_hi_nbr::A6
+end
+
+function SpeciesPatch{ND, FT}(
+        grid_idx::Int,
+        rx::UnitRange{Int},
+        ry::UnitRange{Int},
+        rz::UnitRange{Int},
+        P::Int,
+        n_nodes::Int,
+        n_face::Int,
+        C::A7,
+        C0::A7,
+        rhs::A7,
+        x_lo_nbr::A6,
+        x_hi_nbr::A6,
+        y_lo_nbr::A6,
+        y_hi_nbr::A6,
+        z_lo_nbr::A6,
+        z_hi_nbr::A6,
+    ) where {ND, FT <: AbstractFloat, A7 <: AbstractArray{FT, 7}, A6 <: AbstractArray{FT, 6}}
+    return SpeciesPatch{ND, FT, A7, A6}(
+        grid_idx, rx, ry, rz, P, n_nodes, n_face, C, C0, rhs,
+        x_lo_nbr, x_hi_nbr, y_lo_nbr, y_hi_nbr, z_lo_nbr, z_hi_nbr,
+    )
 end
 
 # Precomputed direct patch-to-patch face copy descriptor for single-rank runs
@@ -70,14 +96,30 @@ Full multi-patch MPI state of one plasma species on `HermiteGrid{ND}`, pairing
 a `HermiteSpecies{FT}` descriptor with per-patch `SpeciesPatch` storage and a
 reusable chunked AMReX face-trace `MultiFab` for inter-patch/MPI communication.
 """
-struct SpeciesState{ND, FT <: AbstractFloat} <: AbstractSpeciesState{ND, FT}
+struct SpeciesState{
+        ND, FT <: AbstractFloat, A7 <: AbstractArray{FT, 7}, A6 <: AbstractArray{FT, 6},
+    } <: AbstractSpeciesState{ND, FT}
     species::HermiteSpecies{FT}
-    patches::Vector{SpeciesPatch{ND, FT}}
+    patches::Vector{SpeciesPatch{ND, FT, A7, A6}}
     patch_map::Dict{Int, Int}
     chunk_h::Int
     trace_mf::AMReX.JlMultiFabAllocated
     local_copies::Vector{_FaceCopyDesc}
     uncovered_faces::Vector{_UncoveredFace}
+end
+
+function SpeciesState{ND, FT}(
+        species::HermiteSpecies{FT},
+        patches::Vector{SpeciesPatch{ND, FT, A7, A6}},
+        patch_map::Dict{Int, Int},
+        chunk_h::Int,
+        trace_mf::AMReX.JlMultiFabAllocated,
+        local_copies::Vector{_FaceCopyDesc},
+        uncovered_faces::Vector{_UncoveredFace},
+    ) where {ND, FT <: AbstractFloat, A7 <: AbstractArray{FT, 7}, A6 <: AbstractArray{FT, 6}}
+    return SpeciesState{ND, FT, A7, A6}(
+        species, patches, patch_map, chunk_h, trace_mf, local_copies, uncovered_faces,
+    )
 end
 
 function _build_local_face_copies(patches::AbstractVector, grid::HermiteGrid{ND}) where {ND}
@@ -127,10 +169,10 @@ function _build_local_face_copies(patches::AbstractVector, grid::HermiteGrid{ND}
     return descs
 end
 
-function SpeciesState(
+function _cpu_make_species_state(
         grid::HermiteGrid{ND},
-        species::HermiteSpecies{FT};
-        chunk_h::Int = 64,
+        species::HermiteSpecies{FT},
+        chunk_h::Int,
     ) where {ND, FT <: AbstractFloat}
     P = grid.P
     nn = P^ND
@@ -145,7 +187,7 @@ function SpeciesState(
     trace_mf = AMReX.MultiFab(ba, dm, 2 * nf * ch, 1)
     AMReX.set_val!(trace_mf, 0.0)
 
-    patches = SpeciesPatch{ND, FT}[]
+    patches = SpeciesPatch{ND, FT, Array{FT, 7}, Array{FT, 6}}[]
     pmap = Dict{Int, Int}()
     AMReX.each_fab(trace_mf) do mfi, vbx, _
         gidx = Int(AMReX.grid_index(mfi))
@@ -163,7 +205,7 @@ function SpeciesState(
         z_hi = ND == 3 ? zeros(FT, Mx, My, Mz, nf, nx, ny) : zeros(FT, 0, 0, 0, 0, 0, 0)
 
         push!(
-            patches, SpeciesPatch{ND, FT}(
+            patches, SpeciesPatch{ND, FT, Array{FT, 7}, Array{FT, 6}}(
                 gidx, rx, ry, rz, P, nn, nf, C, C0, rhs,
                 x_lo, x_hi, y_lo, y_hi, z_lo, z_hi,
             )
@@ -174,7 +216,20 @@ function SpeciesState(
     local_copies = _build_local_face_copies(patches, grid)
     geom = AMReX.geometry(grid, grid.coupling_level)
     uncovered = _build_uncovered_faces(patches, pmap, ba, dm, geom)
-    return SpeciesState{ND, FT}(species, patches, pmap, ch, trace_mf, local_copies, uncovered)
+    return SpeciesState{ND, FT, Array{FT, 7}, Array{FT, 6}}(
+        species, patches, pmap, ch, trace_mf, local_copies, uncovered,
+    )
+end
+
+function SpeciesState(
+        grid::HermiteGrid{ND},
+        species::HermiteSpecies{FT};
+        chunk_h::Int = 64,
+    ) where {ND, FT <: AbstractFloat}
+    if grid.is_gpu
+        return _gpu_make_species_state(grid, species, chunk_h)
+    end
+    return _cpu_make_species_state(grid, species, chunk_h)
 end
 
 function _build_uncovered_faces(
@@ -471,6 +526,10 @@ function exchange_face_traces!(
         bc_type::Symbol = :outflow,
         ext_trace_bc_cb = nothing,
     ) where {ND, FT <: AbstractFloat}
+    if grid.is_gpu
+        _gpu_exchange_face_traces!(grid, state, bc_type, ext_trace_bc_cb)
+        return nothing
+    end
     P = grid.P
     nf = ND == 1 ? 1 : P^(ND - 1)
     sp = state.species
@@ -587,7 +646,9 @@ end
 Contiguous per-AMReX-patch storage for compressed AW Hermite modes `(1:n_modes)`
 with 5D array shape `(n_modes, P^ND, nx, ny, nz)`.
 """
-struct SparseSpeciesPatch{ND, FT <: AbstractFloat} <: _AbstractSpeciesPatch{ND, FT}
+struct SparseSpeciesPatch{
+        ND, FT <: AbstractFloat, A5 <: AbstractArray{FT, 5}, A4 <: AbstractArray{FT, 4},
+    } <: _AbstractSpeciesPatch{ND, FT}
     grid_idx::Int
     rx::UnitRange{Int}
     ry::UnitRange{Int}
@@ -595,15 +656,39 @@ struct SparseSpeciesPatch{ND, FT <: AbstractFloat} <: _AbstractSpeciesPatch{ND, 
     P::Int
     n_nodes::Int
     n_face::Int
-    C::Array{FT, 5}
-    C0::Array{FT, 5}
-    rhs::Array{FT, 5}
-    x_lo_nbr::Array{FT, 4}
-    x_hi_nbr::Array{FT, 4}
-    y_lo_nbr::Array{FT, 4}
-    y_hi_nbr::Array{FT, 4}
-    z_lo_nbr::Array{FT, 4}
-    z_hi_nbr::Array{FT, 4}
+    C::A5
+    C0::A5
+    rhs::A5
+    x_lo_nbr::A4
+    x_hi_nbr::A4
+    y_lo_nbr::A4
+    y_hi_nbr::A4
+    z_lo_nbr::A4
+    z_hi_nbr::A4
+end
+
+function SparseSpeciesPatch{ND, FT}(
+        grid_idx::Int,
+        rx::UnitRange{Int},
+        ry::UnitRange{Int},
+        rz::UnitRange{Int},
+        P::Int,
+        n_nodes::Int,
+        n_face::Int,
+        C::A5,
+        C0::A5,
+        rhs::A5,
+        x_lo_nbr::A4,
+        x_hi_nbr::A4,
+        y_lo_nbr::A4,
+        y_hi_nbr::A4,
+        z_lo_nbr::A4,
+        z_hi_nbr::A4,
+    ) where {ND, FT <: AbstractFloat, A5 <: AbstractArray{FT, 5}, A4 <: AbstractArray{FT, 4}}
+    return SparseSpeciesPatch{ND, FT, A5, A4}(
+        grid_idx, rx, ry, rz, P, n_nodes, n_face, C, C0, rhs,
+        x_lo_nbr, x_hi_nbr, y_lo_nbr, y_hi_nbr, z_lo_nbr, z_hi_nbr,
+    )
 end
 
 """
@@ -612,10 +697,12 @@ end
 Full multi-patch MPI state for a species using a compressed [`SparseModeTable`](@ref)
 (e.g., `TotalDegreeModes` or `HyperbolicCrossModes`).
 """
-mutable struct SparseSpeciesState{ND, FT <: AbstractFloat} <: AbstractSpeciesState{ND, FT}
+mutable struct SparseSpeciesState{
+        ND, FT <: AbstractFloat, A5 <: AbstractArray{FT, 5}, A4 <: AbstractArray{FT, 4},
+    } <: AbstractSpeciesState{ND, FT}
     const species::HermiteSpecies{FT}
     const table::SparseModeTable
-    const patches::Vector{SparseSpeciesPatch{ND, FT}}
+    const patches::Vector{SparseSpeciesPatch{ND, FT, A5, A4}}
     const patch_map::Dict{Int, Int}
     const chunk_h::Int
     const trace_mf::AMReX.JlMultiFabAllocated
@@ -626,10 +713,29 @@ mutable struct SparseSpeciesState{ND, FT <: AbstractFloat} <: AbstractSpeciesSta
     A_neg_fib::NTuple{3, Vector{Matrix{FT}}}
 end
 
-function SparseSpeciesState(
+function SparseSpeciesState{ND, FT}(
+        species::HermiteSpecies{FT},
+        table::SparseModeTable,
+        patches::Vector{SparseSpeciesPatch{ND, FT, A5, A4}},
+        patch_map::Dict{Int, Int},
+        chunk_h::Int,
+        trace_mf::AMReX.JlMultiFabAllocated,
+        local_copies::Vector{_FaceCopyDesc},
+        uncovered_faces::Vector{_UncoveredFace},
+        coll_rate_1d::Vector{FT},
+        A_pos_fib::NTuple{3, Vector{Matrix{FT}}},
+        A_neg_fib::NTuple{3, Vector{Matrix{FT}}},
+    ) where {ND, FT <: AbstractFloat, A5 <: AbstractArray{FT, 5}, A4 <: AbstractArray{FT, 4}}
+    return SparseSpeciesState{ND, FT, A5, A4}(
+        species, table, patches, patch_map, chunk_h, trace_mf, local_copies, uncovered_faces,
+        coll_rate_1d, A_pos_fib, A_neg_fib,
+    )
+end
+
+function _cpu_make_sparse_species_state(
         grid::HermiteGrid{ND},
-        species::HermiteSpecies{FT};
-        chunk_h::Int = 64,
+        species::HermiteSpecies{FT},
+        chunk_h::Int,
     ) where {ND, FT <: AbstractFloat}
     tbl = species.mode_table
     tbl === nothing && throw(ArgumentError("SparseSpeciesState requires species built with a compressed mode_set"))
@@ -644,7 +750,7 @@ function SparseSpeciesState(
     trace_mf = AMReX.MultiFab(ba, dm, 2 * nf * ch, 1)
     AMReX.set_val!(trace_mf, 0.0)
 
-    patches = SparseSpeciesPatch{ND, FT}[]
+    patches = SparseSpeciesPatch{ND, FT, Array{FT, 5}, Array{FT, 4}}[]
     pmap = Dict{Int, Int}()
     AMReX.each_fab(trace_mf) do mfi, vbx, _
         gidx = Int(AMReX.grid_index(mfi))
@@ -662,7 +768,7 @@ function SparseSpeciesState(
         z_hi = ND == 3 ? zeros(FT, nm, nf, nx, ny) : zeros(FT, 0, 0, 0, 0)
 
         push!(
-            patches, SparseSpeciesPatch{ND, FT}(
+            patches, SparseSpeciesPatch{ND, FT, Array{FT, 5}, Array{FT, 4}}(
                 gidx, rx, ry, rz, P, nn, nf, C, C0, rhs,
                 x_lo, x_hi, y_lo, y_hi, z_lo, z_hi,
             )
@@ -675,10 +781,21 @@ function SparseSpeciesState(
     uncovered = _build_uncovered_faces(patches, pmap, ba, dm, geom)
     crates_1d = FT[species.coll_rate[n + 1, m + 1, p + 1] for (n, m, p) in tbl.modes]
     ap_fib, an_fib = build_fiber_streaming_matrices(species.M, species.u, species.alpha)
-    return SparseSpeciesState{ND, FT}(
+    return SparseSpeciesState{ND, FT, Array{FT, 5}, Array{FT, 4}}(
         species, tbl, patches, pmap, ch, trace_mf, local_copies, uncovered,
         crates_1d, ap_fib, an_fib,
     )
+end
+
+function SparseSpeciesState(
+        grid::HermiteGrid{ND},
+        species::HermiteSpecies{FT};
+        chunk_h::Int = 64,
+    ) where {ND, FT <: AbstractFloat}
+    if grid.is_gpu
+        return _gpu_make_sparse_species_state(grid, species, chunk_h)
+    end
+    return _cpu_make_sparse_species_state(grid, species, chunk_h)
 end
 
 @inline function _make_species_state(
@@ -926,6 +1043,10 @@ function exchange_face_traces!(
         bc_type::Symbol = :outflow,
         ext_trace_bc_cb = nothing,
     ) where {ND, FT <: AbstractFloat}
+    if grid.is_gpu
+        _gpu_exchange_face_traces!(grid, state, bc_type, ext_trace_bc_cb)
+        return nothing
+    end
     P = grid.P
     nf = ND == 1 ? 1 : P^(ND - 1)
     nh = state.table.n_modes

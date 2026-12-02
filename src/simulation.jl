@@ -78,15 +78,36 @@ function HermiteSimulation(
     fields = MaxwellFields(grid)
     all_dense = all(sp -> sp.mode_table === nothing, species)
     all_sparse = all(sp -> sp.mode_table !== nothing, species)
-    if all_dense
-        states = SpeciesState{ND, FT}[SpeciesState(grid, sp; chunk_h = chunk_h) for sp in species]
-        ArrT = Array{FT, 7}
-    elseif all_sparse
-        states = SparseSpeciesState{ND, FT}[SparseSpeciesState(grid, sp; chunk_h = chunk_h) for sp in species]
-        ArrT = Array{FT, 5}
+    if grid.is_gpu
+        if all_dense
+            st1 = _gpu_make_species_state(grid, species[1], chunk_h)
+            ST = typeof(st1)
+            states = ST[i == 1 ? st1 : _gpu_make_species_state(grid, species[i], chunk_h) for i in eachindex(species)]
+            ArrT = fieldtype(eltype(st1.patches), :C)
+        elseif all_sparse
+            st1 = _gpu_make_sparse_species_state(grid, species[1], chunk_h)
+            ST = typeof(st1)
+            states = ST[i == 1 ? st1 : _gpu_make_sparse_species_state(grid, species[i], chunk_h) for i in eachindex(species)]
+            ArrT = fieldtype(eltype(st1.patches), :C)
+        else
+            states = AbstractSpeciesState{ND, FT}[_make_species_state(grid, sp; chunk_h = chunk_h) for sp in species]
+            ArrT = AbstractArray{FT}
+        end
     else
-        states = AbstractSpeciesState{ND, FT}[_make_species_state(grid, sp; chunk_h = chunk_h) for sp in species]
-        ArrT = AbstractArray{FT}
+        if all_dense
+            states = SpeciesState{ND, FT, Array{FT, 7}, Array{FT, 6}}[
+                _cpu_make_species_state(grid, sp, chunk_h) for sp in species
+            ]
+            ArrT = Array{FT, 7}
+        elseif all_sparse
+            states = SparseSpeciesState{ND, FT, Array{FT, 5}, Array{FT, 4}}[
+                _cpu_make_sparse_species_state(grid, sp, chunk_h) for sp in species
+            ]
+            ArrT = Array{FT, 5}
+        else
+            states = AbstractSpeciesState{ND, FT}[_make_species_state(grid, sp; chunk_h = chunk_h) for sp in species]
+            ArrT = AbstractArray{FT}
+        end
     end
     SS = eltype(states)
 
@@ -176,13 +197,13 @@ end
 
 Advance `sim` by a single time step using `sim.stepper`.
 """
-function LingXiaoBase.step!(
-        sim::HermiteSimulation;
-        dt::Union{Nothing, Real} = nothing,
-        ext_em_bc_cb = nothing,
-        ext_trace_bc_cb = nothing,
-        rhs_post_cb = nothing,
-        active_mask::Union{Nothing, AMReX.JliMultiFab} = nothing,
+function _step_impl!(
+        sim::HermiteSimulation,
+        dt::Union{Nothing, Real},
+        ext_em_bc_cb,
+        ext_trace_bc_cb,
+        rhs_post_cb,
+        active_mask::Union{Nothing, AMReX.JliMultiFab},
     )::Float64
     dt_use = dt === nothing ? (sim.dt > 0.0 ? sim.dt : compute_cfl_dt(sim)) : Float64(dt)
     if sim.stepper === :ssprk3
@@ -202,6 +223,22 @@ function LingXiaoBase.step!(
     end
     sim.dt = dt_next
     return dt_next
+end
+
+function LingXiaoBase.step!(
+        sim::HermiteSimulation;
+        dt::Union{Nothing, Real} = nothing,
+        ext_em_bc_cb = nothing,
+        ext_trace_bc_cb = nothing,
+        rhs_post_cb = nothing,
+        active_mask::Union{Nothing, AMReX.JliMultiFab} = nothing,
+    )::Float64
+    if sim.grid.is_gpu
+        return _with_gpu_stream(sim.grid; sync_on_exit = true) do
+            _step_impl!(sim, dt, ext_em_bc_cb, ext_trace_bc_cb, rhs_post_cb, active_mask)
+        end
+    end
+    return _step_impl!(sim, dt, ext_em_bc_cb, ext_trace_bc_cb, rhs_post_cb, active_mask)
 end
 
 """
@@ -289,6 +326,14 @@ function _init_single_field!(
         ξ::SVector{P, Float64},
         dx::NTuple{3, Float64},
     ) where {F, ND, P}
+    if grid.is_gpu
+        if fn isa Real
+            AMReX.set_val!(mf, Float64(fn))
+        else
+            _gpu_init_single_field!(grid, mf, fn, ξ, dx)
+        end
+        return nothing
+    end
     nn = P^ND
     AMReX.each_fab(mf) do _, vbx, arr
         rx, ry, rz = AMReX.bounds(vbx)
@@ -450,18 +495,36 @@ function init_maxwellian!(
 
     if st isa SpeciesState
         for patch in st.patches
-            _init_maxwellian_patch!(
-                patch.C, cx, cy, cz, grid, ξ, dx, patch.rx, patch.ry, patch.rz, sp,
-                density, Vx, Vy, Vz, vTx_f, vTy_f, vTz_f,
-            )
+            if grid.is_gpu
+                C_host = Array{FT, 7}(undef, size(patch.C))
+                _init_maxwellian_patch!(
+                    C_host, cx, cy, cz, grid, ξ, dx, patch.rx, patch.ry, patch.rz, sp,
+                    density, Vx, Vy, Vz, vTx_f, vTy_f, vTz_f,
+                )
+                copyto!(patch.C, C_host)
+            else
+                _init_maxwellian_patch!(
+                    patch.C, cx, cy, cz, grid, ξ, dx, patch.rx, patch.ry, patch.rz, sp,
+                    density, Vx, Vy, Vz, vTx_f, vTy_f, vTz_f,
+                )
+            end
         end
     else
         tbl = st.table
         for patch in st.patches
-            _init_maxwellian_patch!(
-                patch.C, cx, cy, cz, grid, ξ, dx, patch.rx, patch.ry, patch.rz, sp, tbl,
-                density, Vx, Vy, Vz, vTx_f, vTy_f, vTz_f,
-            )
+            if grid.is_gpu
+                C_host = Array{FT, 5}(undef, size(patch.C))
+                _init_maxwellian_patch!(
+                    C_host, cx, cy, cz, grid, ξ, dx, patch.rx, patch.ry, patch.rz, sp, tbl,
+                    density, Vx, Vy, Vz, vTx_f, vTy_f, vTz_f,
+                )
+                copyto!(patch.C, C_host)
+            else
+                _init_maxwellian_patch!(
+                    patch.C, cx, cy, cz, grid, ξ, dx, patch.rx, patch.ry, patch.rz, sp, tbl,
+                    density, Vx, Vy, Vz, vTx_f, vTy_f, vTz_f,
+                )
+            end
         end
     end
     sim.rk_cache.fsal_valid[] = false
@@ -479,7 +542,9 @@ function reverse_time_state!(sim::HermiteSimulation)
     for st in sim.species_states
         sp = st.species
         all(iszero, sp.u) || throw(ArgumentError("reverse_time_state! requires u == (0,0,0) for species :$(sp.name)"))
-        if st isa SpeciesState
+        if sim.grid.is_gpu
+            _gpu_reverse_time_species!(sim.grid, st)
+        elseif st isa SpeciesState
             Mx, My, Mz = sp.M
             for patch in st.patches
                 C = patch.C
@@ -536,7 +601,9 @@ function remap_species_basis!(
 
     buf1 = zeros(Float64, Mx, My, Mz)
     buf2 = zeros(Float64, Mx, My, Mz)
-    if st isa SpeciesState
+    if sim.grid.is_gpu
+        _gpu_remap_species_basis!(sim.grid, st, Tx, Ty, Tz)
+    elseif st isa SpeciesState
         for patch in st.patches
             C = patch.C
             nx, ny, nz = length(patch.rx), length(patch.ry), length(patch.rz)
@@ -661,7 +728,10 @@ function adapt_hermite_basis!(
         loc_vx = 0.0; loc_vy = 0.0; loc_vz = 0.0
         loc_v2x = 0.0; loc_v2y = 0.0; loc_v2z = 0.0
 
-        if st isa SpeciesState
+        if grid.is_gpu
+            loc_N, loc_vx, loc_vy, loc_vz, loc_v2x, loc_v2y, loc_v2z =
+                _gpu_species_basis_moments(grid, st, w_sp, vol_x)
+        elseif st isa SpeciesState
             for patch in st.patches
                 C = patch.C
                 nx, ny, nz = length(patch.rx), length(patch.ry), length(patch.rz)
@@ -805,12 +875,16 @@ function init_whistler_1d3v!(;
     dx = AMReX.cell_sizes(sim.grid, sim.grid.coupling_level)
     ξ = sim.basis_f64.ξ
     c010_amp = Float64(eps_j) * sqrt(2.0) / (Float64(sp_e.q) * αe[1] * αe[2] * αe[2] * αe[3])
-    for patch in st_e.patches
-        C = patch.C
-        rx = patch.rx
-        @inbounds for ix in 1:length(rx), s in 1:P
-            x = cell_node_coord(sim.grid.prob_lo[1], dx[1], first(rx) + ix - 1, ξ[s])
-            C[1, 2, 1, s, ix, 1, 1] = FT(c010_amp * cos(x))
+    if sim.grid.is_gpu
+        _gpu_set_whistler_c010!(sim.grid, st_e, ξ, dx, c010_amp)
+    else
+        for patch in st_e.patches
+            C = patch.C
+            rx = patch.rx
+            @inbounds for ix in 1:length(rx), s in 1:P
+                x = cell_node_coord(sim.grid.prob_lo[1], dx[1], first(rx) + ix - 1, ξ[s])
+                C[1, 2, 1, s, ix, 1, 1] = FT(c010_amp * cos(x))
+            end
         end
     end
     compute_moments!(sim.fields, sim.species_states, sim.grid)

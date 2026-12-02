@@ -76,15 +76,16 @@ end
 
         for (ND, P) in ((1, 3), (2, 3))
             M = SMatrix{P, P, Float64, P * P}
-            SimT = HermiteSimulation{ND, Float64, P, M, M, NormalizedUnits, SpeciesState{ND, Float64}, Array{Float64, 7}}
+            SS_CPU = SpeciesState{ND, Float64, Array{Float64, 7}, Array{Float64, 6}}
+            SimT = HermiteSimulation{ND, Float64, P, M, M, NormalizedUnits, SS_CPU, Array{Float64, 7}}
             precompile(HermiteSimulation, ())
             precompile(step!, (SimT,))
             precompile(bs32_step!, (SimT, Float64))
             precompile(ssprk3_step!, (SimT, Float64))
             precompile(compute_rhs!, (SimT,))
             precompile(maxwell_rhs!, (MaxwellFields{ND}, HermiteGrid{ND}, GLLBasis{P, Float64, M}))
-            precompile(vlasov_rhs!, (SpeciesState{ND, Float64}, MaxwellFields{ND}, HermiteGrid{ND}, GLLBasis{P, Float64, M}))
-            precompile(compute_moments!, (MaxwellFields{ND}, Vector{SpeciesState{ND, Float64}}, HermiteGrid{ND}))
+            precompile(vlasov_rhs!, (SS_CPU, MaxwellFields{ND}, HermiteGrid{ND}, GLLBasis{P, Float64, M}))
+            precompile(compute_moments!, (MaxwellFields{ND}, Vector{SS_CPU}, HermiteGrid{ND}))
             precompile(compute_diagnostics, (SimT,))
         end
         precompile(init_whistler_1d3v!, ())

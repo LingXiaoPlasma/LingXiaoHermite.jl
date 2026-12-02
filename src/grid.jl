@@ -20,6 +20,21 @@ mutable struct HermiteGrid{ND} <: AbstractAMReXGrid{ND}
     const max_grid_size::NTuple{3, Int}
     dom_bounds::NTuple{3, UnitRange{Int}}
     coupling_level::Int
+    const is_gpu::Bool
+end
+
+const _IN_GPU_STREAM = Ref(false)
+
+@inline function _with_gpu_stream(f::F, grid::HermiteGrid; sync_on_exit::Bool = false) where {F}
+    if !grid.is_gpu || _IN_GPU_STREAM[]
+        return f()
+    end
+    _IN_GPU_STREAM[] = true
+    try
+        return AMReX.with_julia_stream(f; sync_on_exit = sync_on_exit)
+    finally
+        _IN_GPU_STREAM[] = false
+    end
 end
 
 function HermiteGrid{ND}(
@@ -52,7 +67,10 @@ function HermiteGrid{ND}(
     )
     geoms = cache_level_geometries(amr)
     dom_bounds = AMReX.bounds(AMReX.domain(geoms[1]))
-    return HermiteGrid{ND}(amr, geoms, P, n_cells, plo, phi, per3, max_level, mgs, dom_bounds, 0)
+    return HermiteGrid{ND}(
+        amr, geoms, P, n_cells, plo, phi, per3, max_level, mgs, dom_bounds, 0,
+        AMReX.is_gpu_build(),
+    )
 end
 
 """
@@ -86,5 +104,6 @@ function HermiteGrid{ND}(
         (max_grid_size[1], ND >= 2 ? max_grid_size[2] : 1, ND >= 3 ? max_grid_size[3] : 1)
     return HermiteGrid{ND}(
         amr, geoms, P, n_cells, plo, phi, per3, max_lev, mgs, dom_bounds, coupling_level,
+        AMReX.is_gpu_build(),
     )
 end

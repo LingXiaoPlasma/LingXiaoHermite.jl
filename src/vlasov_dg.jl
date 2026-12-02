@@ -680,6 +680,10 @@ function vlasov_rhs!(
         active_mask::Union{Nothing, AMReX.JliMultiFab} = nothing,
     ) where {ND, FT <: AbstractFloat, P}
     exchange_face_traces!(state, grid; bc_type = bc_type, ext_trace_bc_cb = ext_trace_bc_cb)
+    if grid.is_gpu
+        _gpu_vlasov_rhs!(grid, state, fields, basis, wpe_wce, active_mask, Val(:full))
+        return nothing
+    end
     inv_dx = AMReX.inv_cell_sizes(grid, grid.coupling_level)
     sp = state.species
 
@@ -720,6 +724,10 @@ function vlasov_streaming_rhs!(
         active_mask::Union{Nothing, AMReX.JliMultiFab} = nothing,
     ) where {ND, FT <: AbstractFloat, P}
     exchange_face_traces!(state, grid; bc_type = bc_type, ext_trace_bc_cb = ext_trace_bc_cb)
+    if grid.is_gpu
+        _gpu_vlasov_rhs!(grid, state, nothing, basis, 1.0, active_mask, Val(:streaming))
+        return nothing
+    end
     inv_dx = AMReX.inv_cell_sizes(grid, grid.coupling_level)
     sp = state.species
 
@@ -764,6 +772,10 @@ function vlasov_local_rhs!(
     ) where {ND, FT <: AbstractFloat}
     P = grid.P
     basis_dummy = gll_basis(Val(P), FT)
+    if grid.is_gpu
+        _gpu_vlasov_rhs!(grid, state, fields, basis_dummy, wpe_wce, active_mask, Val(:local))
+        return nothing
+    end
     inv_dx = AMReX.inv_cell_sizes(grid, grid.coupling_level)
     sp = state.species
 
@@ -812,7 +824,11 @@ function compute_rhs!(
         glm_ce = sim.glm_ce, glm_ce_cr = sim.glm_ce_cr,
     )
     if active_mask !== nothing
-        _mask_em_rhs!(sim.fields, active_mask; glm_B = sim.glm_ch > 0.0, glm_E = sim.glm_ce > 0.0)
+        if sim.grid.is_gpu
+            _gpu_mask_em_rhs!(sim.grid, sim.fields, active_mask, sim.glm_ch > 0.0, sim.glm_ce > 0.0)
+        else
+            _mask_em_rhs!(sim.fields, active_mask; glm_B = sim.glm_ch > 0.0, glm_E = sim.glm_ce > 0.0)
+        end
     end
     @timeit sim.timer "vlasov_rhs" for st in sim.species_states
         vlasov_rhs!(
@@ -848,7 +864,11 @@ function compute_explicit_rhs!(
         glm_ce = sim.glm_ce, glm_ce_cr = sim.glm_ce_cr,
     )
     if active_mask !== nothing
-        _mask_em_rhs!(sim.fields, active_mask; glm_B = sim.glm_ch > 0.0, glm_E = sim.glm_ce > 0.0)
+        if sim.grid.is_gpu
+            _gpu_mask_em_rhs!(sim.grid, sim.fields, active_mask, sim.glm_ch > 0.0, sim.glm_ce > 0.0)
+        else
+            _mask_em_rhs!(sim.fields, active_mask; glm_B = sim.glm_ch > 0.0, glm_E = sim.glm_ce > 0.0)
+        end
     end
     @timeit sim.timer "vlasov_streaming_rhs" for st in sim.species_states
         vlasov_streaming_rhs!(
@@ -1185,6 +1205,10 @@ function _solve_vlasov_local_implicit!(
         active_mask::Union{Nothing, AMReX.JliMultiFab} = nothing,
     ) where {ND, FT <: AbstractFloat}
     dt_gamma == 0.0 && return nothing
+    if grid.is_gpu
+        _gpu_solve_vlasov_local_implicit!(grid, state, fields, dt_gamma, wpe_wce, active_mask)
+        return nothing
+    end
     sp = state.species
     Mx, My, Mz = sp.M
     nh = Mx * My * Mz
@@ -1303,18 +1327,18 @@ end
 
 @muladd @inline function _vlasov_sparse_cell_rhs!(
         cell_id::Int,
-        rhs::Array{FT, 5},
-        C::Array{FT, 5},
-        crates::Vector{FT},
-        sidx::Vector{FT},
+        rhs::AbstractArray{FT, 5},
+        C::AbstractArray{FT, 5},
+        crates::AbstractVector{FT},
+        sidx::AbstractVector{FT},
         tbl::SparseModeTable,
-        x_lo_nbr::Array{FT, 4},
-        x_hi_nbr::Array{FT, 4},
+        x_lo_nbr::AbstractArray{FT, 4},
+        x_hi_nbr::AbstractArray{FT, 4},
         y_lo_nbr,
         y_hi_nbr,
         z_lo_nbr,
         z_hi_nbr,
-        ap_x::Vector{Matrix{FT}}, an_x::Vector{Matrix{FT}},
+        ap_x::AbstractVector{Matrix{FT}}, an_x::AbstractVector{Matrix{FT}},
         ap_y, an_y,
         ap_z, an_z,
         ex, ey, ez, bx, by, bz,
@@ -1639,6 +1663,10 @@ function vlasov_rhs!(
         active_mask::Union{Nothing, AMReX.JliMultiFab} = nothing,
     ) where {ND, FT <: AbstractFloat, P}
     exchange_face_traces!(state, grid; bc_type = bc_type, ext_trace_bc_cb = ext_trace_bc_cb)
+    if grid.is_gpu
+        _gpu_vlasov_rhs!(grid, state, fields, basis, wpe_wce, active_mask, Val(:full))
+        return nothing
+    end
     inv_dx = AMReX.inv_cell_sizes(grid, grid.coupling_level)
     AMReX.each_fab(fields.Ex) do mfi, _, ex
         gidx = Int(AMReX.grid_index(mfi))
@@ -1668,6 +1696,10 @@ function vlasov_streaming_rhs!(
         active_mask::Union{Nothing, AMReX.JliMultiFab} = nothing,
     ) where {ND, FT <: AbstractFloat, P}
     exchange_face_traces!(state, grid; bc_type = bc_type, ext_trace_bc_cb = ext_trace_bc_cb)
+    if grid.is_gpu
+        _gpu_vlasov_rhs!(grid, state, nothing, basis, 1.0, active_mask, Val(:streaming))
+        return nothing
+    end
     inv_dx = AMReX.inv_cell_sizes(grid, grid.coupling_level)
     if active_mask === nothing
         for patch in state.patches
@@ -1699,6 +1731,10 @@ function vlasov_local_rhs!(
     ) where {ND, FT <: AbstractFloat}
     P = grid.P
     basis_dummy = gll_basis(Val(P), FT)
+    if grid.is_gpu
+        _gpu_vlasov_rhs!(grid, state, fields, basis_dummy, wpe_wce, active_mask, Val(:local))
+        return nothing
+    end
     inv_dx = AMReX.inv_cell_sizes(grid, grid.coupling_level)
     AMReX.each_fab(fields.Ex) do mfi, _, ex
         gidx = Int(AMReX.grid_index(mfi))
@@ -1945,6 +1981,10 @@ function _solve_vlasov_local_implicit!(
         active_mask::Union{Nothing, AMReX.JliMultiFab} = nothing,
     ) where {ND, FT <: AbstractFloat}
     dt_gamma == 0.0 && return nothing
+    if grid.is_gpu
+        _gpu_solve_vlasov_local_implicit!(grid, state, fields, dt_gamma, wpe_wce, active_mask)
+        return nothing
+    end
     sp = state.species
     tbl = state.table
     nh = tbl.n_modes

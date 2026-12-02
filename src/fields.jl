@@ -220,6 +220,21 @@ function fill_em_ghosts!(
     end
     dom_bounds = grid.dom_bounds
     per = grid.is_periodic
+    if grid.is_gpu
+        AMReX.fill_boundary!(fields.Ex, geom)
+        AMReX.fill_boundary!(fields.Ey, geom)
+        AMReX.fill_boundary!(fields.Ez, geom)
+        AMReX.fill_boundary!(fields.Bx, geom)
+        AMReX.fill_boundary!(fields.By, geom)
+        AMReX.fill_boundary!(fields.Bz, geom)
+        glm_B && AMReX.fill_boundary!(fields.psi_B, geom)
+        glm_E && AMReX.fill_boundary!(fields.phi_E, geom)
+        all_per = per[1] && (ND < 2 || per[2]) && (ND < 3 || per[3])
+        if !all_per
+            _gpu_fill_em_domain_ghosts!(grid, fields, bc_type, glm_B, glm_E)
+        end
+        return nothing
+    end
     P = grid.P
     if bc_type === :perfect_conductor || bc_type === :reflect
         # PEC: tangential E odd (-1), normal E even (+1); normal B odd (-1), tangential B even (+1)

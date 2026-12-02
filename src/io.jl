@@ -38,6 +38,9 @@ Compute global MPI-reduced per-species particle numbers, plasma & EM momenta,
 kinetic / electric / magnetic / total energies, and `∇·B` / Gauss's law L2 errors.
 """
 function compute_diagnostics(sim)::SimulationDiagnostics
+    if sim.grid.is_gpu
+        return _gpu_compute_diagnostics(sim.grid, sim)
+    end
     grid = sim.grid
     ND = ndim_spatial(grid)
     P = grid.P
@@ -285,61 +288,65 @@ function write_hermite_plotfile(filename::AbstractString, sim; hdf5::Bool = fals
         sim.fields.rho,
     )
 
-    AMReX.each_fab(plt) do mfi, vbx, dst
-        gidx = Int(AMReX.grid_index(mfi))
-        rx, ry, rz = AMReX.bounds(vbx)
-        srcs = ntuple(c -> AMReX.array4(mfs10[c], mfi), Val(10))
-        @inbounds for k in rz, j in ry, i in rx
-            for c in 1:10
-                acc = 0.0
-                for s in 1:nn
-                    acc += w_sp[s] * srcs[c][i, j, k, s]
-                end
-                dst[i, j, k, c] = acc * inv_vol_ref
-            end
-        end
-
-        comp0 = 10
-        for st in sim.species_states
-            sp = st.species
-            patch = st.patches[st.patch_map[gidx]]
-            C = patch.C
-            Mx, My, Mz = sp.M
-            αx, αy, αz = Float64(sp.alpha[1]), Float64(sp.alpha[2]), Float64(sp.alpha[3])
-            ux, uy, uz = Float64(sp.u[1]), Float64(sp.u[2]), Float64(sp.u[3])
-            αvol = αx * αy * αz
-            nx, ny, nz = length(patch.rx), length(patch.ry), length(patch.rz)
-            @inbounds for kz in 1:nz, jy in 1:ny, ix in 1:nx
-                ig = first(patch.rx) + ix - 1
-                jg = first(patch.ry) + jy - 1
-                kg = first(patch.rz) + kz - 1
-                n_acc = 0.0; vx_acc = 0.0; vy_acc = 0.0; vz_acc = 0.0
-                for s in 1:nn
-                    wt = w_sp[s] * inv_vol_ref * αvol
-                    if st isa SpeciesState
-                        c000 = Float64(C[1, 1, 1, s, ix, jy, kz])
-                        c100 = Mx >= 2 ? Float64(C[2, 1, 1, s, ix, jy, kz]) : 0.0
-                        c010 = My >= 2 ? Float64(C[1, 2, 1, s, ix, jy, kz]) : 0.0
-                        c001 = Mz >= 2 ? Float64(C[1, 1, 2, s, ix, jy, kz]) : 0.0
-                    else
-                        tbl = st.table
-                        c000 = tbl.idx_000 > 0 ? Float64(C[tbl.idx_000, s, ix, jy, kz]) : 0.0
-                        c100 = tbl.idx_100 > 0 ? Float64(C[tbl.idx_100, s, ix, jy, kz]) : 0.0
-                        c010 = tbl.idx_010 > 0 ? Float64(C[tbl.idx_010, s, ix, jy, kz]) : 0.0
-                        c001 = tbl.idx_001 > 0 ? Float64(C[tbl.idx_001, s, ix, jy, kz]) : 0.0
+    if grid.is_gpu
+        _gpu_fill_hermite_plotfile!(grid, plt, sim, w_sp, inv_vol_ref)
+    else
+        AMReX.each_fab(plt) do mfi, vbx, dst
+            gidx = Int(AMReX.grid_index(mfi))
+            rx, ry, rz = AMReX.bounds(vbx)
+            srcs = ntuple(c -> AMReX.array4(mfs10[c], mfi), Val(10))
+            @inbounds for k in rz, j in ry, i in rx
+                for c in 1:10
+                    acc = 0.0
+                    for s in 1:nn
+                        acc += w_sp[s] * srcs[c][i, j, k, s]
                     end
-                    n_acc += wt * c000
-                    vx_acc += wt * (ux * c000 + αx * inv_sqrt2 * c100)
-                    vy_acc += wt * (uy * c000 + αy * inv_sqrt2 * c010)
-                    vz_acc += wt * (uz * c000 + αz * inv_sqrt2 * c001)
+                    dst[i, j, k, c] = acc * inv_vol_ref
                 end
-                dst[ig, jg, kg, comp0 + 1] = n_acc
-                inv_n = abs(n_acc) > 1.0e-30 ? inv(n_acc) : 0.0
-                dst[ig, jg, kg, comp0 + 2] = vx_acc * inv_n
-                dst[ig, jg, kg, comp0 + 3] = vy_acc * inv_n
-                dst[ig, jg, kg, comp0 + 4] = vz_acc * inv_n
             end
-            comp0 += 4
+
+            comp0 = 10
+            for st in sim.species_states
+                sp = st.species
+                patch = st.patches[st.patch_map[gidx]]
+                C = patch.C
+                Mx, My, Mz = sp.M
+                αx, αy, αz = Float64(sp.alpha[1]), Float64(sp.alpha[2]), Float64(sp.alpha[3])
+                ux, uy, uz = Float64(sp.u[1]), Float64(sp.u[2]), Float64(sp.u[3])
+                αvol = αx * αy * αz
+                nx, ny, nz = length(patch.rx), length(patch.ry), length(patch.rz)
+                @inbounds for kz in 1:nz, jy in 1:ny, ix in 1:nx
+                    ig = first(patch.rx) + ix - 1
+                    jg = first(patch.ry) + jy - 1
+                    kg = first(patch.rz) + kz - 1
+                    n_acc = 0.0; vx_acc = 0.0; vy_acc = 0.0; vz_acc = 0.0
+                    for s in 1:nn
+                        wt = w_sp[s] * inv_vol_ref * αvol
+                        if st isa SpeciesState
+                            c000 = Float64(C[1, 1, 1, s, ix, jy, kz])
+                            c100 = Mx >= 2 ? Float64(C[2, 1, 1, s, ix, jy, kz]) : 0.0
+                            c010 = My >= 2 ? Float64(C[1, 2, 1, s, ix, jy, kz]) : 0.0
+                            c001 = Mz >= 2 ? Float64(C[1, 1, 2, s, ix, jy, kz]) : 0.0
+                        else
+                            tbl = st.table
+                            c000 = tbl.idx_000 > 0 ? Float64(C[tbl.idx_000, s, ix, jy, kz]) : 0.0
+                            c100 = tbl.idx_100 > 0 ? Float64(C[tbl.idx_100, s, ix, jy, kz]) : 0.0
+                            c010 = tbl.idx_010 > 0 ? Float64(C[tbl.idx_010, s, ix, jy, kz]) : 0.0
+                            c001 = tbl.idx_001 > 0 ? Float64(C[tbl.idx_001, s, ix, jy, kz]) : 0.0
+                        end
+                        n_acc += wt * c000
+                        vx_acc += wt * (ux * c000 + αx * inv_sqrt2 * c100)
+                        vy_acc += wt * (uy * c000 + αy * inv_sqrt2 * c010)
+                        vz_acc += wt * (uz * c000 + αz * inv_sqrt2 * c001)
+                    end
+                    dst[ig, jg, kg, comp0 + 1] = n_acc
+                    inv_n = abs(n_acc) > 1.0e-30 ? inv(n_acc) : 0.0
+                    dst[ig, jg, kg, comp0 + 2] = vx_acc * inv_n
+                    dst[ig, jg, kg, comp0 + 3] = vy_acc * inv_n
+                    dst[ig, jg, kg, comp0 + 4] = vz_acc * inv_n
+                end
+                comp0 += 4
+            end
         end
     end
 
@@ -476,16 +483,20 @@ function load_checkpoint!(path::AbstractString, sim; restore_hierarchy::Bool = t
     sim.dt = Float64(data["dt"])
     em_data = data["em"]
 
-    for (nm, mf) in (
-            (:Ex, sim.fields.Ex), (:Ey, sim.fields.Ey), (:Ez, sim.fields.Ez),
-            (:Bx, sim.fields.Bx), (:By, sim.fields.By), (:Bz, sim.fields.Bz),
-        )
-        arrs = em_data[nm]
-        idx = 0
-        AMReX.each_fab(mf) do _, vbx, arr
-            idx += 1
-            rx, ry, rz = AMReX.bounds(vbx)
-            arr[rx, ry, rz, :] .= arrs[idx]
+    if sim.grid.is_gpu
+        _gpu_load_legacy_em_mfs!(sim.grid, sim.fields, em_data)
+    else
+        for (nm, mf) in (
+                (:Ex, sim.fields.Ex), (:Ey, sim.fields.Ey), (:Ez, sim.fields.Ez),
+                (:Bx, sim.fields.Bx), (:By, sim.fields.By), (:Bz, sim.fields.Bz),
+            )
+            arrs = em_data[nm]
+            idx = 0
+            AMReX.each_fab(mf) do _, vbx, arr
+                idx += 1
+                rx, ry, rz = AMReX.bounds(vbx)
+                arr[rx, ry, rz, :] .= arrs[idx]
+            end
         end
     end
 
@@ -520,6 +531,9 @@ function write_vtk_fields(filename::AbstractString, sim)
     zs = [plo[3] + (k - 0.5) * dx[3] for k in 1:nz]
 
     function _gather_avg(mf)
+        if grid.is_gpu
+            return _gpu_gather_cell_avg(grid, mf, w_sp, inv_vol_ref)
+        end
         out = zeros(Float64, nx, ny, nz)
         AMReX.each_fab(mf) do _, vbx, arr
             rx, ry, rz = AMReX.bounds(vbx)

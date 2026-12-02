@@ -18,6 +18,10 @@ function compute_moments!(
     AMReX.set_val!(fields.Jx, 0.0)
     AMReX.set_val!(fields.Jy, 0.0)
     AMReX.set_val!(fields.Jz, 0.0)
+    if grid.is_gpu
+        _gpu_compute_moments!(grid, fields, species_states)
+        return nothing
+    end
     inv_sqrt2 = inv(sqrt(2.0))
 
     for st in species_states
@@ -124,6 +128,15 @@ function extract_hermite_moments!(
         AMReX.set_val!(mf, 0.0)
     end
     pe_mf !== nothing && AMReX.set_val!(pe_mf, 0.0)
+    if grid.is_gpu
+        _gpu_extract_hermite_moments!(
+            grid,
+            rho_mf, mx_mf, my_mf, mz_mf,
+            pxx_mf, pyy_mf, pzz_mf, pxy_mf, pxz_mf, pyz_mf,
+            species_states, pe_mf,
+        )
+        return nothing
+    end
 
     inv_sqrt2 = inv(sqrt(2.0))
     sqrt2 = sqrt(2.0)
@@ -792,6 +805,14 @@ function maxwell_rhs!(
     dx_min = (use_glm_B || use_glm_E) ? minimum(d -> 1.0 / inv_dx[d], 1:ND) : 1.0
     gamma_B = use_glm_B ? glm_ch / (glm_cr * dx_min) : 0.0
     gamma_E = use_glm_E ? glm_ce / (glm_ce_cr * dx_min) : 0.0
+    if grid.is_gpu
+        _gpu_maxwell_rhs!(
+            grid, fields, basis, tau, wpe_wce,
+            use_glm_B, glm_ch, gamma_B,
+            use_glm_E, glm_ce, gamma_E,
+        )
+        return nothing
+    end
 
     AMReX.each_fab(fields.Ex) do mfi, vbx, ex
         ey = AMReX.array4(fields.Ey, mfi)

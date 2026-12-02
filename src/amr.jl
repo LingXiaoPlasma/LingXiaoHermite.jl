@@ -287,16 +287,21 @@ function _build_covered_mask(amr::AMReX.JlAmrCore, clev::Integer)
     return AMReX.make_fine_mask(amr, clev; crse_val = 0, fine_val = 1)
 end
 
-function _build_fine_cov_mask(amr::AMReX.JlAmrCore, flev::Integer, ::Val{ND}) where {ND}
+function _build_fine_cov_mask(grid::HermiteGrid{ND}, flev::Integer) where {ND}
+    amr = grid.amr
     ba_f = AMReX.box_array(amr, Int32(flev))
     dm_f = AMReX.dmap(amr, Int32(flev))
     geom_f = AMReX.geometry(amr, Int32(flev))
     cov = AMReX.MultiFab(ba_f, dm_f, 1, 1)
     AMReX.set_val!(cov, 0.0)
-    AMReX.each_fab(cov) do _, vbx, arr
-        rx, ry, rz = AMReX.bounds(vbx)
-        @inbounds for k in rz, j in ry, i in rx
-            arr[i, j, k, 1] = 1.0
+    if grid.is_gpu
+        _gpu_fill_valid_const!(grid, cov, 1.0)
+    else
+        AMReX.each_fab(cov) do _, vbx, arr
+            rx, ry, rz = AMReX.bounds(vbx)
+            @inbounds for k in rz, j in ry, i in rx
+                arr[i, j, k, 1] = 1.0
+            end
         end
     end
     AMReX.fill_boundary!(cov, geom_f)
@@ -419,6 +424,10 @@ function _prolongate_multifab_level!(
     mf_c_stage = AMReX.MultiFab(cba_on_f, fdm, nc_comp, 0)
     AMReX.parallel_copy!(mf_c_stage, mf_c, geom_c; scomp = 0, dcomp = 0, ncomp = nc_comp, snghost = 0, dnghost = 0)
 
+    if grid_f.is_gpu
+        _gpu_prolongate_multifab!(grid_f, mf_f, mf_c_stage, n_fields, mortar)
+        return nothing
+    end
     uc = zeros(Float64, nn)
     child_vecs = [zeros(Float64, nn) for _ in 1:(1 << ND)]
     AMReX.each_fab(mf_c_stage) do mfi, vbx_c, carr
@@ -451,28 +460,36 @@ function _average_down_multifab_level!(
 
     cba_on_f = AMReX.coarsen(fba, rr)
     mf_c_fine = AMReX.MultiFab(cba_on_f, fdm, nc_comp, 0)
-    uc = zeros(Float64, nn)
-    child_vecs = [zeros(Float64, nn) for _ in 1:(1 << ND)]
+    if grid_f.is_gpu
+        _gpu_restrict_multifab!(grid_f, mf_c_fine, mf_f, n_fields, mortar)
+    else
+        uc = zeros(Float64, nn)
+        child_vecs = [zeros(Float64, nn) for _ in 1:(1 << ND)]
 
-    AMReX.each_fab(mf_c_fine) do mfi, vbx_c, carr
-        farr = AMReX.array4(mf_f, mfi)
-        rx, ry, rz = AMReX.bounds(vbx_c)
-        for kc in rz, jc in ry, ic in rx
-            _restrict_cell_chunk!(carr, farr, ic, jc, kc, n_fields, nn, mortar, Val(ND), uc, child_vecs)
+        AMReX.each_fab(mf_c_fine) do mfi, vbx_c, carr
+            farr = AMReX.array4(mf_f, mfi)
+            rx, ry, rz = AMReX.bounds(vbx_c)
+            for kc in rz, jc in ry, ic in rx
+                _restrict_cell_chunk!(carr, farr, ic, jc, kc, n_fields, nn, mortar, Val(ND), uc, child_vecs)
+            end
         end
     end
 
     mf_c_recv = AMReX.MultiFab(cba, cdm, nc_comp, 0)
     AMReX.parallel_copy!(mf_c_recv, mf_c_fine, geom_c; scomp = 0, dcomp = 0, ncomp = nc_comp, snghost = 0, dnghost = 0)
 
-    AMReX.each_fab(mf_c) do mfi, vbx_c, dst_arr
-        src_arr = AMReX.array4(mf_c_recv, mfi)
-        marr = AMReX.iarray4(mask_c, mfi)
-        rx, ry, rz = AMReX.bounds(vbx_c)
-        @inbounds for kc in rz, jc in ry, ic in rx
-            marr[ic, jc, kc, 1] != 0 || continue
-            for c in 1:nc_comp
-                dst_arr[ic, jc, kc, c] = src_arr[ic, jc, kc, c]
+    if grid_c.is_gpu
+        _gpu_masked_copy_multifab!(grid_c, mf_c, mf_c_recv, mask_c, nc_comp)
+    else
+        AMReX.each_fab(mf_c) do mfi, vbx_c, dst_arr
+            src_arr = AMReX.array4(mf_c_recv, mfi)
+            marr = AMReX.iarray4(mask_c, mfi)
+            rx, ry, rz = AMReX.bounds(vbx_c)
+            @inbounds for kc in rz, jc in ry, ic in rx
+                marr[ic, jc, kc, 1] != 0 || continue
+                for c in 1:nc_comp
+                    dst_arr[ic, jc, kc, c] = src_arr[ic, jc, kc, c]
+                end
             end
         end
     end
@@ -563,6 +580,13 @@ function fill_cf_em_ghosts!(
     cba = AMReX.box_array(grid_c.amr, Int32(grid_c.coupling_level))
     cdm = AMReX.dmap(grid_c.amr, Int32(grid_c.coupling_level))
     mf_c_src = AMReX.MultiFab(cba, cdm, nc_tot, 0)
+
+    if grid_f.is_gpu
+        _gpu_pack_em_mfs!(grid_c, mf_c_src, mfs_c, nn)
+        AMReX.parallel_copy!(mf_c_stage, mf_c_src, geom_c; scomp = 0, dcomp = 0, ncomp = nc_tot, snghost = 0, dnghost = 0)
+        _gpu_fill_cf_em_ghosts!(grid_f, mfs_f, cov_f, mf_c_stage, mortar)
+        return nothing
+    end
 
     AMReX.each_fab(mf_c_src) do mfi, vbx_c, dst
         rx, ry, rz = AMReX.bounds(vbx_c)
@@ -728,6 +752,10 @@ function prolongate_species_level!(
         grid_c::HermiteGrid{ND},
         mortar::GLLMortar{P},
     ) where {ND, FT, P}
+    if grid_f.is_gpu
+        _gpu_prolongate_species_level!(grid_f, grid_c, state_f, state_c, mortar)
+        return nothing
+    end
     nh = n_hermite(state_c.species)
     nh == n_hermite(state_f.species) ||
         throw(ArgumentError("Cross-level Hermite mode count mismatch ($nh vs $(n_hermite(state_f.species)))"))
@@ -799,6 +827,10 @@ function average_down_species_level!(
         grid_c::HermiteGrid{ND},
         mortar::GLLMortar{P},
     ) where {ND, FT, P}
+    if grid_f.is_gpu
+        _gpu_average_down_species_level!(grid_c, grid_f, state_c, state_f, mask_c, mortar)
+        return nothing
+    end
     nh = n_hermite(state_c.species)
     nh == n_hermite(state_f.species) ||
         throw(ArgumentError("Cross-level Hermite mode count mismatch ($nh vs $(n_hermite(state_f.species)))"))
@@ -882,23 +914,32 @@ function fill_cf_species_traces!(
         per = grid_f.is_periodic
         for ax in 1:ND
             per[ax] && continue
-            for patch in state_f.patches
-                rx, ry, rz = patch.rx, patch.ry, patch.rz
-                nx, ny, nz = length(rx), length(ry), length(rz)
-                if state_f isa SparseSpeciesState
-                    _fill_domain_trace_sparse!(patch, patch.C, ax, P, nx, ny, nz, rx, ry, rz, xlo, xhi, ylo, yhi, zlo, zhi, Val(ND), bc_type)
-                elseif ax == 1
-                    first(rx) == xlo && _fill_domain_trace_x!(patch.x_lo_nbr, patch.C, 1, 1, P, ny, nz, Val(ND), bc_type)
-                    last(rx) == xhi && _fill_domain_trace_x!(patch.x_hi_nbr, patch.C, nx, P, P, ny, nz, Val(ND), bc_type)
-                elseif ax == 2
-                    first(ry) == ylo && _fill_domain_trace_y!(patch.y_lo_nbr, patch.C, 1, 1, P, nx, nz, Val(ND), bc_type)
-                    last(ry) == yhi && _fill_domain_trace_y!(patch.y_hi_nbr, patch.C, ny, P, P, nx, nz, Val(ND), bc_type)
-                else
-                    first(rz) == zlo && _fill_domain_trace_z!(patch.z_lo_nbr, patch.C, 1, 1, P, nx, ny, bc_type)
-                    last(rz) == zhi && _fill_domain_trace_z!(patch.z_hi_nbr, patch.C, nz, P, P, nx, ny, bc_type)
+            if grid_f.is_gpu
+                _gpu_fill_cf_domain_trace!(grid_f, state_f, ax, bc_type)
+            else
+                for patch in state_f.patches
+                    rx, ry, rz = patch.rx, patch.ry, patch.rz
+                    nx, ny, nz = length(rx), length(ry), length(rz)
+                    if state_f isa SparseSpeciesState
+                        _fill_domain_trace_sparse!(patch, patch.C, ax, P, nx, ny, nz, rx, ry, rz, xlo, xhi, ylo, yhi, zlo, zhi, Val(ND), bc_type)
+                    elseif ax == 1
+                        first(rx) == xlo && _fill_domain_trace_x!(patch.x_lo_nbr, patch.C, 1, 1, P, ny, nz, Val(ND), bc_type)
+                        last(rx) == xhi && _fill_domain_trace_x!(patch.x_hi_nbr, patch.C, nx, P, P, ny, nz, Val(ND), bc_type)
+                    elseif ax == 2
+                        first(ry) == ylo && _fill_domain_trace_y!(patch.y_lo_nbr, patch.C, 1, 1, P, nx, nz, Val(ND), bc_type)
+                        last(ry) == yhi && _fill_domain_trace_y!(patch.y_hi_nbr, patch.C, ny, P, P, nx, nz, Val(ND), bc_type)
+                    else
+                        first(rz) == zlo && _fill_domain_trace_z!(patch.z_lo_nbr, patch.C, 1, 1, P, nx, ny, bc_type)
+                        last(rz) == zhi && _fill_domain_trace_z!(patch.z_hi_nbr, patch.C, nz, P, P, nx, ny, bc_type)
+                    end
                 end
             end
         end
+    end
+
+    if grid_f.is_gpu
+        _gpu_fill_cf_species_traces!(grid_f, grid_c, state_f, state_c, cov_f, mortar)
+        return nothing
     end
 
     nh = n_hermite(state_c.species)
@@ -1067,7 +1108,7 @@ function _rebuild_amr_masks!(
     empty!(cf_cov_masks)
     for clev in 0:(nlev - 2)
         push!(covered_masks, _build_covered_mask(grid.amr, clev))
-        push!(cf_cov_masks, _build_fine_cov_mask(grid.amr, clev + 1, Val(ND)))
+        push!(cf_cov_masks, _build_fine_cov_mask(grid, clev + 1))
     end
     return nothing
 end
@@ -1448,17 +1489,36 @@ function regrid_hermite!(
 
     thresh_f = Float64(threshold)
     use_fn = tag_fn !== nothing ? :custom : criterion
-    AMReX.on_error_est!(amr) do lev, tags, _
-        L = Int(lev) + 1
-        if L <= length(hier.levels) && isempty(refine_boxes)
-            _tag_level_cells!(tags, hier.levels[L], use_fn, thresh_f, tag_fn, Int(lev))
+    used_gpu_masks = false
+    if grid.is_gpu && isempty(refine_boxes)
+        masks = AMReX.JliMultiFabAllocated[]
+        for lev in 0:(min(old_nlev, grid.max_level) - 1)
+            sim_L = hier.levels[lev + 1]
+            push!(masks, _gpu_build_amr_tag_mask!(sim_L.grid, sim_L, use_fn, thresh_f, tag_fn, lev))
+        end
+        AMReX.on_error_est!(nothing, amr)
+        AMReX.clear_tag_masks!(amr)
+        for lev in 0:(length(masks) - 1)
+            AMReX.set_tag_mask!(amr, Int32(lev), masks[lev + 1])
+        end
+        used_gpu_masks = true
+    else
+        AMReX.on_error_est!(amr) do lev, tags, _
+            L = Int(lev) + 1
+            if L <= length(hier.levels) && isempty(refine_boxes)
+                _tag_level_cells!(tags, hier.levels[L], use_fn, thresh_f, tag_fn, Int(lev))
+            end
         end
     end
 
     try
         AMReX.regrid_levels!(amr, 0, hier.t)
     finally
-        AMReX.on_error_est!(nothing, amr)
+        if used_gpu_masks
+            AMReX.clear_tag_masks!(amr)
+        else
+            AMReX.on_error_est!(nothing, amr)
+        end
     end
 
     # 3. Refresh geometries & rebuild level simulations `levels[2:new_nlev]`
@@ -1545,22 +1605,29 @@ function regrid_hermite!(
                 c0 = 1
                 while c0 <= nh
                     nc = min(ch, nh - c0 + 1)
-                    _pack_species_chunk!(mf_new, st_new, c0, nc, nn)
-                    AMReX.each_fab(mf_old) do mfi, vbx, dst
-                        gidx = Int(AMReX.grid_index(mfi))
-                        p_old = snap.patches[snap.patch_map[gidx]]
-                        Cflat = reshape(p_old.C, nh, nn, length(p_old.rx), length(p_old.ry), length(p_old.rz))
-                        rx, ry, rz = AMReX.bounds(vbx)
-                        ix0, jy0, kz0 = first(p_old.rx) - 1, first(p_old.ry) - 1, first(p_old.rz) - 1
-                        @inbounds for kc in rz, jc in ry, ic in rx
-                            ix, jy, kz = ic - ix0, jc - jy0, kc - kz0
-                            for s in 1:nn, h_loc in 1:nc
-                                dst[ic, jc, kc, (h_loc - 1) * nn + s] = Float64(Cflat[c0 + h_loc - 1, s, ix, jy, kz])
+                    if grid.is_gpu
+                        _gpu_pack_species_chunk!(new_grid_L, mf_new, st_new, c0, nc, nn)
+                        _gpu_pack_species_snap_chunk!(new_grid_L, mf_old, snap.patches, snap.patch_map, nh, c0, nc, nn)
+                        AMReX.parallel_copy!(mf_new, mf_old, geom_L; scomp = 0, dcomp = 0, ncomp = nc * nn, snghost = 0, dnghost = 0)
+                        _gpu_unpack_species_chunk!(new_grid_L, st_new, mf_new, c0, nc, nn, nothing)
+                    else
+                        _pack_species_chunk!(mf_new, st_new, c0, nc, nn)
+                        AMReX.each_fab(mf_old) do mfi, vbx, dst
+                            gidx = Int(AMReX.grid_index(mfi))
+                            p_old = snap.patches[snap.patch_map[gidx]]
+                            Cflat = reshape(p_old.C, nh, nn, length(p_old.rx), length(p_old.ry), length(p_old.rz))
+                            rx, ry, rz = AMReX.bounds(vbx)
+                            ix0, jy0, kz0 = first(p_old.rx) - 1, first(p_old.ry) - 1, first(p_old.rz) - 1
+                            @inbounds for kc in rz, jc in ry, ic in rx
+                                ix, jy, kz = ic - ix0, jc - jy0, kc - kz0
+                                for s in 1:nn, h_loc in 1:nc
+                                    dst[ic, jc, kc, (h_loc - 1) * nn + s] = Float64(Cflat[c0 + h_loc - 1, s, ix, jy, kz])
+                                end
                             end
                         end
+                        AMReX.parallel_copy!(mf_new, mf_old, geom_L; scomp = 0, dcomp = 0, ncomp = nc * nn, snghost = 0, dnghost = 0)
+                        _unpack_species_chunk!(st_new, mf_new, c0, nc, nn)
                     end
-                    AMReX.parallel_copy!(mf_new, mf_old, geom_L; scomp = 0, dcomp = 0, ncomp = nc * nn, snghost = 0, dnghost = 0)
-                    _unpack_species_chunk!(st_new, mf_new, c0, nc, nn)
                     c0 += nc
                 end
             end
@@ -1617,6 +1684,10 @@ function _blend_coarse_for_cf!(
         glm_B::Bool = true,
         glm_E::Bool = true,
     ) where {ND, FT, SS}
+    if new_sim.grid.is_gpu
+        _gpu_blend_coarse_for_cf!(new_sim.grid, buf_fields, buf_states, old_snap, new_sim, θ, glm_B, glm_E)
+        return nothing
+    end
     nn = new_sim.grid.P^ND
     w0 = 1.0 - θ
     w1 = θ
@@ -1742,7 +1813,13 @@ function step_amr!(
     end
     # Ensure coarse-level dt stability matches subcycling if needed:
     # if dt_use is already computed from coarsest or finest, subcycling runs at dt_use on lev 1 and dt_use / 2^(lev-1) on lev
-    _step_amr_level!(hier, 1, dt_use, nothing, nothing, nothing; subcycle = subcycle)
+    if hier.grid.is_gpu
+        _with_gpu_stream(hier.grid; sync_on_exit = true) do
+            _step_amr_level!(hier, 1, dt_use, nothing, nothing, nothing; subcycle = subcycle)
+        end
+    else
+        _step_amr_level!(hier, 1, dt_use, nothing, nothing, nothing; subcycle = subcycle)
+    end
     hier.t = hier.levels[1].t
     hier.step += 1
     hier.dt = dt_use
@@ -1762,6 +1839,9 @@ Compute exact MPI-reduced composite diagnostics over uncovered cells on coarse l
 function compute_amr_diagnostics(hier::HermiteAMRHierarchy)::SimulationDiagnostics
     nlev = length(hier.levels)
     sim0 = hier.levels[1]
+    if sim0.grid.is_gpu
+        return _gpu_compute_amr_diagnostics(sim0.grid, hier)
+    end
     ND = ndim_spatial(sim0.grid)
     P = sim0.grid.P
     nn = P^ND
