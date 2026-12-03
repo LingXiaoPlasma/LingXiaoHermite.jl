@@ -356,6 +356,93 @@ function _run_phase4b_suite()
         )
     end
 
+    # 9. Mixed Precision (FT = Float32 Hermite coefficients + Float64 AMReX EM fields)
+    let sp_1d_f32 = HermiteSpecies(
+            :e; q = -1.0f0, m = 1.0f0, Nv = (4, 4, 4),
+            u = (0.04f0, -0.02f0, 0.01f0), alpha = (0.2f0, 0.25f0, 0.18f0),
+            collisions = KoshkarovCubicCollisions(0.8f0),
+            FT = Float32,
+        )
+        sim_1d_f32 = HermiteSimulation(;
+            dim = 1, N_cells = (12,), x_bounds = ((0.0, 2π),),
+            species = [sp_1d_f32], P = 3, max_grid_size = 4, wpe_wce = 2.0,
+            stepper = :ssprk3,
+        )
+        init_fields!(sim_1d_f32; Bx = 1.0, By = (x, y, z) -> 0.05 * sin(x), Ez = (x, y, z) -> 0.02 * cos(x))
+        init_maxwellian!(sim_1d_f32, 1; density = (x, y, z) -> 1.0 + 0.05 * cos(x), Vx = 0.05)
+        for _ in 1:6
+            step!(sim_1d_f32; dt = 0.005)
+        end
+        results["1d_f32_ssprk3"] = (state = _dump_sim_state(sim_1d_f32), diag = _diag_tuple(compute_diagnostics(sim_1d_f32)))
+
+        sp_imex_f32 = HermiteSpecies(
+            :e; q = -1.0f0, m = 1.0f0, Nv = (4, 4, 4),
+            u = (0.04f0, -0.02f0, 0.01f0), alpha = (0.2f0, 0.25f0, 0.18f0),
+            collisions = KoshkarovCubicCollisions(25.0f0),
+            FT = Float32,
+        )
+        sim_imex_f32 = HermiteSimulation(;
+            dim = 1, N_cells = (12,), x_bounds = ((0.0, 2π),),
+            species = [sp_imex_f32], P = 3, max_grid_size = 4, wpe_wce = 2.0,
+            stepper = :imex_ars222,
+        )
+        init_fields!(sim_imex_f32; Bx = 1.0, By = (x, y, z) -> 0.05 * sin(x), Ez = (x, y, z) -> 0.02 * cos(x))
+        init_maxwellian!(sim_imex_f32, 1; density = (x, y, z) -> 1.0 + 0.05 * cos(x), Vx = 0.05)
+        for _ in 1:6
+            step!(sim_imex_f32; dt = 0.005)
+        end
+        results["1d_f32_imex_ars222"] = (state = _dump_sim_state(sim_imex_f32), diag = _diag_tuple(compute_diagnostics(sim_imex_f32)))
+
+        sp_2d_f32 = HermiteSpecies(
+            :e; q = -1.0f0, m = 1.0f0, Nv = (4, 4, 4),
+            alpha = (0.2f0, 0.2f0, 0.2f0), collisions = KoshkarovCubicCollisions(0.5f0),
+            FT = Float32,
+        )
+        sim_2d_f32 = HermiteSimulation(;
+            dim = 2, N_cells = (8, 8), x_bounds = ((0.0, 2π), (0.0, 2π)),
+            species = [sp_2d_f32], P = 2, max_grid_size = 4, wpe_wce = 2.0, stepper = :ssprk3,
+        )
+        init_fields!(sim_2d_f32; Bx = (x, y, z) -> 0.05 * sin(x) * cos(y), By = (x, y, z) -> 0.03 * cos(x), Bz = 1.2, Ex = (x, y, z) -> 0.02 * sin(y))
+        init_maxwellian!(sim_2d_f32, 1; density = (x, y, z) -> 1.0 + 0.04 * cos(x) * sin(y), Vz = (x, y, z) -> 0.02 * sin(x))
+        for _ in 1:4
+            step!(sim_2d_f32; dt = 0.004)
+        end
+        results["2d_f32_dense"] = (state = _dump_sim_state(sim_2d_f32), diag = _diag_tuple(compute_diagnostics(sim_2d_f32)))
+
+        sp_2d_sp_f32 = HermiteSpecies(
+            :e; q = -1.0f0, m = 1.0f0, mode_set = HyperbolicCrossModes(4),
+            u = (0.0f0, 0.0f0, 0.0f0), alpha = (0.25f0, 0.25f0, 0.25f0),
+            collisions = KoshkarovCubicCollisions(0.5f0),
+            FT = Float32,
+        )
+        sim_2d_sp_f32 = HermiteSimulation(;
+            dim = 2, N_cells = (8, 8), x_bounds = ((0.0, 2π), (0.0, 2π)),
+            species = [sp_2d_sp_f32], P = 2, max_grid_size = 4, wpe_wce = 1.5, stepper = :ssprk3,
+        )
+        init_fields!(sim_2d_sp_f32; Bz = 2.0, By = (x, y, z) -> 0.03 * sin(x), Ex = (x, y, z) -> 0.01 * cos(x))
+        init_maxwellian!(sim_2d_sp_f32, 1; density = 1.0, Vx = 0.12, Vy = -0.05, Vz = 0.02, vTx = 0.28, vTy = 0.28, vTz = 0.28)
+        for _ in 1:4
+            step!(sim_2d_sp_f32; dt = 0.004)
+        end
+        results["2d_f32_sparse"] = (state = _dump_sim_state(sim_2d_sp_f32), diag = _diag_tuple(compute_diagnostics(sim_2d_sp_f32)))
+
+        sp_3d_f32 = HermiteSpecies(
+            :e; q = -1.0f0, m = 1.0f0, Nv = (3, 3, 3),
+            alpha = (0.25f0, 0.25f0, 0.25f0), collisions = KoshkarovCubicCollisions(0.2f0),
+            FT = Float32,
+        )
+        sim_3d_f32 = HermiteSimulation(;
+            dim = 3, N_cells = (4, 4, 4), x_bounds = ((0.0, 2π), (0.0, 2π), (0.0, 2π)),
+            species = [sp_3d_f32], P = 2, max_grid_size = 4, wpe_wce = 2.0, stepper = :ssprk3,
+        )
+        init_fields!(sim_3d_f32; Bz = 1.0, Bx = (x, y, z) -> 0.02 * sin(y), Ey = (x, y, z) -> 0.01 * cos(z))
+        init_maxwellian!(sim_3d_f32, 1; density = 1.0, Vx = (x, y, z) -> 0.01 * sin(x) * cos(z))
+        for _ in 1:2
+            step!(sim_3d_f32; dt = 0.003)
+        end
+        results["3d_f32_dense"] = (state = _dump_sim_state(sim_3d_f32), diag = _diag_tuple(compute_diagnostics(sim_3d_f32)))
+    end
+
     return results
 end
 
@@ -388,9 +475,10 @@ try
                         _check_diag_parity(c.d_deref, r.d_deref; rtol = 1.0e-11, atol = 1.0e-12)
                         _check_state_parity(c.lev0, r.lev0; rtol = 1.0e-11, atol = 1.0e-12)
                     else
+                        is_f32 = occursin("_f32_", k)
                         is_imp = occursin("imex", k) || occursin("strang", k)
-                        rt = is_imp ? 1.0e-9 : 1.0e-11
-                        at = is_imp ? 1.0e-10 : 1.0e-12
+                        rt = is_f32 ? 1.0e-5 : (is_imp ? 1.0e-9 : 1.0e-11)
+                        at = is_f32 ? 1.0e-5 : (is_imp ? 1.0e-10 : 1.0e-12)
                         _check_state_parity(c.state, r.state; rtol = rt, atol = at)
                         _check_diag_parity(c.diag, r.diag; rtol = rt, atol = at)
                     end
