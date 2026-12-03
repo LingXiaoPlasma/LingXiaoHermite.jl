@@ -93,17 +93,10 @@ function LH._gpu_make_species_state(
     backend = _ensure_grid_backend(grid, trace_mf)
 
     raw = AMReX._collect_raw_fab_batch(trace_mf)
-    p1 = let e = raw[1]
-        rx = Int(e.valid_lo0):(Int(e.valid_lo0) + Int(e.valid_nx) - 1)
-        ry = Int(e.valid_lo1):(Int(e.valid_lo1) + Int(e.valid_ny) - 1)
-        rz = Int(e.valid_lo2):(Int(e.valid_lo2) + Int(e.valid_nz) - 1)
-        _alloc_gpu_dense_patch(backend, Int(e.gid), rx, ry, rz, P, nn, nf, Mx, My, Mz, FT, Val(ND))
-    end
-    PT = typeof(p1)
+    PT = typeof(_alloc_gpu_dense_patch(backend, 0, 1:0, 1:0, 1:0, P, nn, nf, Mx, My, Mz, FT, Val(ND)))
     patches = Vector{PT}(undef, length(raw))
-    patches[1] = p1
-    pmap = Dict{Int, Int}(p1.grid_idx => 1)
-    for k in 2:length(raw)
+    pmap = Dict{Int, Int}()
+    for k in eachindex(raw)
         e = raw[k]
         rx = Int(e.valid_lo0):(Int(e.valid_lo0) + Int(e.valid_nx) - 1)
         ry = Int(e.valid_lo1):(Int(e.valid_lo1) + Int(e.valid_ny) - 1)
@@ -158,17 +151,10 @@ function LH._gpu_make_sparse_species_state(
     backend = _ensure_grid_backend(grid, trace_mf)
 
     raw = AMReX._collect_raw_fab_batch(trace_mf)
-    p1 = let e = raw[1]
-        rx = Int(e.valid_lo0):(Int(e.valid_lo0) + Int(e.valid_nx) - 1)
-        ry = Int(e.valid_lo1):(Int(e.valid_lo1) + Int(e.valid_ny) - 1)
-        rz = Int(e.valid_lo2):(Int(e.valid_lo2) + Int(e.valid_nz) - 1)
-        _alloc_gpu_sparse_patch(backend, Int(e.gid), rx, ry, rz, P, nn, nf, nm, FT, Val(ND))
-    end
-    PT = typeof(p1)
+    PT = typeof(_alloc_gpu_sparse_patch(backend, 0, 1:0, 1:0, 1:0, P, nn, nf, nm, FT, Val(ND)))
     patches = Vector{PT}(undef, length(raw))
-    patches[1] = p1
-    pmap = Dict{Int, Int}(p1.grid_idx => 1)
-    for k in 2:length(raw)
+    pmap = Dict{Int, Int}()
+    for k in eachindex(raw)
         e = raw[k]
         rx = Int(e.valid_lo0):(Int(e.valid_lo0) + Int(e.valid_nx) - 1)
         ry = Int(e.valid_lo1):(Int(e.valid_lo1) + Int(e.valid_ny) - 1)
