@@ -274,17 +274,17 @@ function LH._gpu_stage_combine!(
     return nothing
 end
 
-@inline _accum_gpu_em(acc::Float64, k_es::Tuple{}, ws::Tuple{}, f::Int, i::Int, j::Int, k::Int, s::Int) = acc
-@inline function _accum_gpu_em(acc::Float64, k_es::Tuple, ws::Tuple, f::Int, i::Int, j::Int, k::Int, s::Int)
+@inline _accum_gpu_em(acc::FT, k_es::Tuple{}, ws::Tuple{}, f::Int, i::Int, j::Int, k::Int, s::Int) where {FT} = acc
+@inline function _accum_gpu_em(acc::FT, k_es::Tuple, ws::Tuple, f::Int, i::Int, j::Int, k::Int, s::Int) where {FT}
     @inbounds acc2 = muladd(ws[1], k_es[1][f].arr[i, j, k, s], acc)
     return _accum_gpu_em(acc2, Base.tail(k_es), Base.tail(ws), f, i, j, k, s)
 end
 
 @kernel function _set_em_stages_kernel!(
-        @Const(u_e), @Const(u0_e), @Const(k_es::Tuple), @Const(ws::NTuple{M, Float64}),
+        @Const(u_e), @Const(u0_e), @Const(k_es::Tuple), @Const(ws::NTuple{M, FT}),
         @Const(max_nx::Int), @Const(max_ny::Int), @Const(max_nz::Int),
         @Const(n_fabs::Int), @Const(nn::Int),
-    ) where {M}
+    ) where {M, FT}
     g_id = Int(@index(Global, Linear))
     tot = nn * max_nx * max_ny * max_nz * n_fabs
     if g_id <= tot
@@ -334,6 +334,8 @@ function LH._gpu_set_from_stages!(
     tot = nn * mx * my * mz * n_fabs
     M = length(weights)
     ws_f64 = ntuple(m -> weights[m] * dt, Val(M))
+    FT_EM = AMReX.AMREX_REAL_TYPE
+    ws_em = ntuple(m -> FT_EM(ws_f64[m]), Val(M))
 
     _with_ext_stream(; sync_on_exit = false) do
         if tot > 0
@@ -342,7 +344,7 @@ function LH._gpu_set_from_stages!(
                 u0_e = _get_desc(em0[c]).entries
                 k_es = ntuple(m -> _get_desc(k_em_list[m][c]).entries, Val(M))
                 _set_em_stages_kernel!(backend, 256)(
-                    u_e, u0_e, k_es, ws_f64, mx, my, mz, n_fabs, nn;
+                    u_e, u0_e, k_es, ws_em, mx, my, mz, n_fabs, nn;
                     ndrange = tot,
                 )
             end
@@ -381,7 +383,8 @@ function LH._gpu_set_glm_from_stages!(
     tot = nn * mx * my * mz * n_fabs
     tot == 0 && return nothing
     M = length(weights)
-    ws_f64 = ntuple(m -> weights[m] * dt, Val(M))
+    FT_EM = AMReX.AMREX_REAL_TYPE
+    ws_em = ntuple(m -> FT_EM(weights[m] * dt), Val(M))
 
     _with_ext_stream(; sync_on_exit = false) do
         for c in 1:2
@@ -389,7 +392,7 @@ function LH._gpu_set_glm_from_stages!(
             u0_e = _get_desc(glm0[c]).entries
             k_es = ntuple(m -> _get_desc(k_glm_list[m][c]).entries, Val(M))
             _set_em_stages_kernel!(backend, 256)(
-                u_e, u0_e, k_es, ws_f64, mx, my, mz, n_fabs, nn;
+                u_e, u0_e, k_es, ws_em, mx, my, mz, n_fabs, nn;
                 ndrange = tot,
             )
         end
