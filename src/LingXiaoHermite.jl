@@ -36,6 +36,7 @@ include("fields.jl")
 include("distribution.jl")
 include("maxwell_dg.jl")
 include("vlasov_dg.jl")
+include("body.jl")
 include("time_integration.jl")
 include("io.jl")
 include("simulation.jl")
@@ -51,7 +52,8 @@ export AbstractCollisionModel, NoCollisions, KoshkarovCubicCollisions, HyperColl
     evaluate_vdf, build_streaming_matrices, build_collision_rates,
     hermite_basis_transform_matrix, update_species_basis!
 export HermiteGrid, ndim_spatial, n_levels, total_spatial_cells
-export MaxwellFields, fill_em_ghosts!
+export MaxwellFields, FaceBoundary, BoundaryConfig, BodyConfig,
+    fill_em_ghosts!, init_background_B!, apply_body_post_step!
 export AbstractSpeciesState, SpeciesPatch, SpeciesState, SparseSpeciesPatch, SparseSpeciesState,
     exchange_face_traces!
 export compute_moments!, extract_hermite_moments!, maxwell_rhs!

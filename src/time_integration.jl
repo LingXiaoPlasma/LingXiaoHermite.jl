@@ -39,6 +39,114 @@ function _scan_max_EB2!(buf::Vector{Float64}, fields::MaxwellFields)
     return sqrt(buf[1]), sqrt(buf[2])
 end
 
+function _scan_max_EB2!(
+        buf::Vector{Float64},
+        fields::MaxwellFields{ND},
+        grid::HermiteGrid{ND},
+        basis_f64,
+        body::Union{Nothing, BodyConfig},
+    ) where {ND}
+    has_B0 = fields.has_B0[]
+    if !has_B0 && body === nothing
+        return _scan_max_EB2!(buf, fields)
+    end
+    buf[1] = 0.0
+    buf[2] = 0.0
+    nn = fields.n_nodes
+    check_body = body !== nothing
+    dx = AMReX.cell_sizes(grid, grid.coupling_level)
+    rb = body !== nothing ? body.R_body : 0.0
+    fallback = [0.0, 0.0, 0.0]
+    AMReX.each_fab(fields.Ex) do mfi, vbx, ex
+        ey = AMReX.array4(fields.Ey, mfi)
+        ez = AMReX.array4(fields.Ez, mfi)
+        bx = AMReX.array4(fields.Bx, mfi)
+        by = AMReX.array4(fields.By, mfi)
+        bz = AMReX.array4(fields.Bz, mfi)
+        b0x = has_B0 ? AMReX.array4(fields.B0x, mfi) : bx
+        b0y = has_B0 ? AMReX.array4(fields.B0y, mfi) : by
+        b0z = has_B0 ? AMReX.array4(fields.B0z, mfi) : bz
+        rx, ry, rz = AMReX.bounds(vbx)
+        e2m = 0.0; b2m = 0.0
+        e2a = fallback[1]; b2a = fallback[2]; any_ext = fallback[3]
+        @inbounds for s in 1:nn, k in rz, j in ry, i in rx
+            exv = ex[i, j, k, s]; eyv = ey[i, j, k, s]; ezv = ez[i, j, k, s]
+            bxv = bx[i, j, k, s] + (has_B0 ? b0x[i, j, k, s] : 0.0)
+            byv = by[i, j, k, s] + (has_B0 ? b0y[i, j, k, s] : 0.0)
+            bzv = bz[i, j, k, s] + (has_B0 ? b0z[i, j, k, s] : 0.0)
+            e2 = exv * exv + eyv * eyv + ezv * ezv
+            b2 = bxv * bxv + byv * byv + bzv * bzv
+            e2 > e2a && (e2a = e2)
+            b2 > b2a && (b2a = b2)
+            if check_body
+                x, y, z = _node_xyz(grid, basis_f64.ξ, dx, i, j, k, s)
+                _body_radius(x, y, z, body, Val(ND)) <= rb && continue
+            end
+            any_ext = 1.0
+            e2 > e2m && (e2m = e2)
+            b2 > b2m && (b2m = b2)
+        end
+        fallback[1] = e2a; fallback[2] = b2a; fallback[3] = any_ext
+        e2m > buf[1] && (buf[1] = e2m)
+        b2m > buf[2] && (buf[2] = b2m)
+    end
+    if check_body && fallback[3] == 0.0
+        buf[1] = fallback[1]
+        buf[2] = fallback[2]
+    end
+    return sqrt(buf[1]), sqrt(buf[2])
+end
+
+function _scan_max_c000_body(
+        st::AbstractSpeciesState{ND, FT},
+        grid::HermiteGrid{ND},
+        basis_f64::GLLBasis{P, Float64},
+        i000::Int,
+        body::Union{Nothing, BodyConfig},
+    ) where {ND, FT, P}
+    c000_max = 0.0
+    nn = P^ND
+    if body === nothing
+        stride = n_hermite(st.species)
+        for patch in st.patches
+            C = patch.C
+            ncells = length(patch.rx) * length(patch.ry) * length(patch.rz)
+            total_nodes = nn * ncells
+            @inbounds for k in 0:(total_nodes - 1)
+                v = Float64(C[i000 + k * stride])
+                v > c000_max && (c000_max = v)
+            end
+        end
+        return c000_max
+    end
+    stride = n_hermite(st.species)
+    dx = AMReX.cell_sizes(grid, grid.coupling_level)
+    rb = body.R_body
+    ξ = basis_f64.ξ
+    any_ext = false
+    c_all = 0.0
+    for patch in st.patches
+        C = patch.C
+        rx, ry, rz = patch.rx, patch.ry, patch.rz
+        nx, ny, nz = length(rx), length(ry), length(rz)
+        ix0, jy0, kz0 = first(rx) - 1, first(ry) - 1, first(rz) - 1
+        @inbounds for kz in 1:nz, jy in 1:ny, ix in 1:nx
+            cell_lin = (ix - 1) + nx * ((jy - 1) + ny * (kz - 1))
+            ig, jg, kg = ix0 + ix, jy0 + jy, kz0 + kz
+            for s in 1:nn
+                node_idx = cell_lin * nn + (s - 1)
+                v = Float64(C[i000 + node_idx * stride])
+                v > c_all && (c_all = v)
+                x, y, z = _node_xyz(grid, ξ, dx, ig, jg, kg, s)
+                _body_radius(x, y, z, body, Val(ND)) <= rb && continue
+                any_ext = true
+                v > c000_max && (c000_max = v)
+            end
+        end
+    end
+    return any_ext ? c000_max : c_all
+end
+
 function compute_cfl_dt(sim; cfl::Real = sim.cfl, include_plasma_stiffness::Bool = true)::Float64
     grid = sim.grid
     ND = ndim_spatial(grid)
@@ -69,7 +177,7 @@ function compute_cfl_dt(sim; cfl::Real = sim.cfl, include_plasma_stiffness::Bool
     dt = Float64(cfl) / max(max_rate, 1.0e-30)
 
     if include_plasma_stiffness
-        max_E, max_B = grid.is_gpu ? _gpu_scan_max_EB(grid, sim.fields) : _scan_max_EB2!(sim.rk_cache.cfl_buf, sim.fields)
+        max_E, max_B = grid.is_gpu ? _gpu_scan_max_EB(grid, sim.fields) : _scan_max_EB2!(sim.rk_cache.cfl_buf, sim.fields, grid, sim.basis_f64, sim.body)
         inv_om = 1.0 / max(sim.wpe_wce, 1.0e-30)
         wp2_sum = 0.0
         max_rot = 0.0
@@ -90,17 +198,7 @@ function compute_cfl_dt(sim; cfl::Real = sim.cfl, include_plasma_stiffness::Bool
                 if grid.is_gpu
                     c000_max = _gpu_max_c000(grid, st, i000)
                 else
-                    stride = n_hermite(sp)
-                    for patch in st.patches
-                        C = patch.C
-                        nn = patch.n_nodes
-                        ncells = length(patch.rx) * length(patch.ry) * length(patch.rz)
-                        total_nodes = nn * ncells
-                        @inbounds for k in 0:(total_nodes - 1)
-                            v = Float64(C[i000 + k * stride])
-                            v > c000_max && (c000_max = v)
-                        end
-                    end
+                    c000_max = _scan_max_c000_body(st, grid, sim.basis_f64, i000, sim.body)
                 end
             end
             n_s_max = αvol * c000_max

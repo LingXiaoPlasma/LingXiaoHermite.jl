@@ -788,6 +788,7 @@ function maxwell_rhs!(
         flux::Symbol = :central,
         wpe_wce::Float64 = 1.0,
         bc_type::Symbol = :outflow,
+        bc_config::Union{Nothing, BoundaryConfig{ND}} = nothing,
         ext_em_bc_cb = nothing,
         glm_ch::Float64 = 0.0,
         glm_cr::Float64 = 0.18,
@@ -797,7 +798,7 @@ function maxwell_rhs!(
     tau = flux === :central ? 0.0 : (flux === :upwind ? 1.0 : throw(ArgumentError("Unsupported Maxwell flux :$flux (use :central or :upwind)")))
     use_glm_B = glm_ch > 0.0
     use_glm_E = glm_ce > 0.0
-    fill_em_ghosts!(fields, grid; bc_type = bc_type, ext_em_bc_cb = ext_em_bc_cb, glm_B = use_glm_B, glm_E = use_glm_E)
+    fill_em_ghosts!(fields, grid; bc_type = bc_type, bc_config = bc_config, ext_em_bc_cb = ext_em_bc_cb, glm_B = use_glm_B, glm_E = use_glm_E)
     inv_dx = AMReX.inv_cell_sizes(grid, grid.coupling_level)
     D = basis.D
     w1_inv = basis.w_inv[1]

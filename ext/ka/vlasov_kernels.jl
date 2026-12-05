@@ -404,7 +404,7 @@ function LH._gpu_exchange_face_traces!(
         grid::LH.HermiteGrid{ND},
         state::LH.AbstractSpeciesState{ND, FT},
         bc_type::Symbol,
-        ext_trace_bc_cb::Union{Nothing, Function},
+        ext_trace_bc_cb,
     )::Nothing where {ND, FT <: AbstractFloat}
     backend = _ensure_grid_backend(grid, state.trace_mf)
     P = grid.P
@@ -579,6 +579,7 @@ end
         @Const(Azp), @Const(Azn),
         @Const(ex_e), @Const(ey_e), @Const(ez_e),
         @Const(bx_e), @Const(by_e), @Const(bz_e),
+        @Const(b0x_e), @Const(b0y_e), @Const(b0z_e),
         @Const(mask_e), @Const(fab_idx::Int),
         @Const(pr::LH._VlasovKernelParams{FT, M}),
         @Const(Mx::Int), @Const(My::Int), @Const(Mz::Int),
@@ -624,9 +625,12 @@ end
                 Ex = FT(ex_e[fab_idx].arr[ig, jg, kg, s]) * pr.qm_om
                 Ey = FT(ey_e[fab_idx].arr[ig, jg, kg, s]) * pr.qm_om
                 Ez = FT(ez_e[fab_idx].arr[ig, jg, kg, s]) * pr.qm_om
-                Bx = FT(bx_e[fab_idx].arr[ig, jg, kg, s]) * pr.qm_om
-                By = FT(by_e[fab_idx].arr[ig, jg, kg, s]) * pr.qm_om
-                Bz = FT(bz_e[fab_idx].arr[ig, jg, kg, s]) * pr.qm_om
+                Bx_raw = FT(bx_e[fab_idx].arr[ig, jg, kg, s]) + (b0x_e !== nothing ? FT(b0x_e[fab_idx].arr[ig, jg, kg, s]) : zero(FT))
+                By_raw = FT(by_e[fab_idx].arr[ig, jg, kg, s]) + (b0y_e !== nothing ? FT(b0y_e[fab_idx].arr[ig, jg, kg, s]) : zero(FT))
+                Bz_raw = FT(bz_e[fab_idx].arr[ig, jg, kg, s]) + (b0z_e !== nothing ? FT(b0z_e[fab_idx].arr[ig, jg, kg, s]) : zero(FT))
+                Bx = Bx_raw * pr.qm_om
+                By = By_raw * pr.qm_om
+                Bz = Bz_raw * pr.qm_om
 
                 sqrt2 = FT(sqrt(2.0))
                 Ex_eff = (Ex + pr.uy * Bz - pr.uz * By) * pr.inv_αx
@@ -841,6 +845,7 @@ end
         @Const(mfib_z), @Const(mpos_z), @Const(foff_z), @Const(fidx_z), @Const(fmo_z), @Const(Ap_z), @Const(An_z),
         @Const(ex_e), @Const(ey_e), @Const(ez_e),
         @Const(bx_e), @Const(by_e), @Const(bz_e),
+        @Const(b0x_e), @Const(b0y_e), @Const(b0z_e),
         @Const(mask_e), @Const(fab_idx::Int),
         @Const(pr::LH._VlasovKernelParams{FT, M}),
         @Const(nh::Int),
@@ -882,9 +887,12 @@ end
                 Ex = FT(ex_e[fab_idx].arr[ig, jg, kg, s]) * pr.qm_om
                 Ey = FT(ey_e[fab_idx].arr[ig, jg, kg, s]) * pr.qm_om
                 Ez = FT(ez_e[fab_idx].arr[ig, jg, kg, s]) * pr.qm_om
-                Bx = FT(bx_e[fab_idx].arr[ig, jg, kg, s]) * pr.qm_om
-                By = FT(by_e[fab_idx].arr[ig, jg, kg, s]) * pr.qm_om
-                Bz = FT(bz_e[fab_idx].arr[ig, jg, kg, s]) * pr.qm_om
+                Bx_raw = FT(bx_e[fab_idx].arr[ig, jg, kg, s]) + (b0x_e !== nothing ? FT(b0x_e[fab_idx].arr[ig, jg, kg, s]) : zero(FT))
+                By_raw = FT(by_e[fab_idx].arr[ig, jg, kg, s]) + (b0y_e !== nothing ? FT(b0y_e[fab_idx].arr[ig, jg, kg, s]) : zero(FT))
+                Bz_raw = FT(bz_e[fab_idx].arr[ig, jg, kg, s]) + (b0z_e !== nothing ? FT(b0z_e[fab_idx].arr[ig, jg, kg, s]) : zero(FT))
+                Bx = Bx_raw * pr.qm_om
+                By = By_raw * pr.qm_om
+                Bz = Bz_raw * pr.qm_om
 
                 sqrt2 = FT(sqrt(2.0))
                 Ex_eff = (Ex + pr.uy * Bz - pr.uz * By) * pr.inv_αx
@@ -1140,6 +1148,10 @@ function LH._gpu_vlasov_rhs!(
     bx_e = fields !== nothing ? _get_desc(fields.Bx).entries : nothing
     by_e = fields !== nothing ? _get_desc(fields.By).entries : nothing
     bz_e = fields !== nothing ? _get_desc(fields.Bz).entries : nothing
+    has_B0 = fields !== nothing && fields.has_B0[]
+    b0x_e = has_B0 ? _get_desc(fields.B0x).entries : nothing
+    b0y_e = has_B0 ? _get_desc(fields.B0y).entries : nothing
+    b0z_e = has_B0 ? _get_desc(fields.B0z).entries : nothing
     mask_e = active_mask !== nothing ? _get_desc(active_mask).entries : nothing
 
     ref_mf = fields !== nothing ? fields.Ex : (active_mask !== nothing ? active_mask : state.trace_mf)
@@ -1168,6 +1180,7 @@ function LH._gpu_vlasov_rhs!(
                     patch.x_lo_nbr, patch.x_hi_nbr, yln, yhn, zln, zhn,
                     sp_c.A_pos[1], sp_c.A_neg[1], Ayp, Ayn, Azp, Azn,
                     ex_e, ey_e, ez_e, bx_e, by_e, bz_e,
+                    b0x_e, b0y_e, b0z_e,
                     mask_e, fab_idx, pr, Mx, My, Mz, Val(ND), Val(P), Val(Mode);
                     ndrange = tot,
                 )
@@ -1205,6 +1218,7 @@ function LH._gpu_vlasov_rhs!(
                     mfib_y, mpos_y, foff_y, fidx_y, fmo_y, Ap_y, An_y,
                     mfib_z, mpos_z, foff_z, fidx_z, fmo_z, Ap_z, An_z,
                     ex_e, ey_e, ez_e, bx_e, by_e, bz_e,
+                    b0x_e, b0y_e, b0z_e,
                     mask_e, fab_idx, pr, nh, Val(ND), Val(P), Val(Mode);
                     ndrange = tot,
                 )
@@ -1347,6 +1361,7 @@ end
         C, @Const(crates), @Const(sidx),
         @Const(ex_e), @Const(ey_e), @Const(ez_e),
         @Const(bx_e), @Const(by_e), @Const(bz_e),
+        @Const(b0x_e), @Const(b0y_e), @Const(b0z_e),
         @Const(mask_e), @Const(fab_idx::Int),
         V, H, cs, sn, g, y,
         w, z, r, inv_d, x, b,
@@ -1389,9 +1404,9 @@ end
             Ex_r = Float64(ex_e[fab_idx].arr[ig, jg, kg, s])
             Ey_r = Float64(ey_e[fab_idx].arr[ig, jg, kg, s])
             Ez_r = Float64(ez_e[fab_idx].arr[ig, jg, kg, s])
-            Bx_r = Float64(bx_e[fab_idx].arr[ig, jg, kg, s])
-            By_r = Float64(by_e[fab_idx].arr[ig, jg, kg, s])
-            Bz_r = Float64(bz_e[fab_idx].arr[ig, jg, kg, s])
+            Bx_r = Float64(bx_e[fab_idx].arr[ig, jg, kg, s]) + (b0x_e !== nothing ? Float64(b0x_e[fab_idx].arr[ig, jg, kg, s]) : 0.0)
+            By_r = Float64(by_e[fab_idx].arr[ig, jg, kg, s]) + (b0y_e !== nothing ? Float64(b0y_e[fab_idx].arr[ig, jg, kg, s]) : 0.0)
+            Bz_r = Float64(bz_e[fab_idx].arr[ig, jg, kg, s]) + (b0z_e !== nothing ? Float64(b0z_e[fab_idx].arr[ig, jg, kg, s]) : 0.0)
             sqrt2 = sqrt(2.0)
 
             if Bx_r == 0.0 && By_r == 0.0 && Bz_r == 0.0
@@ -1556,6 +1571,7 @@ end
         @Const(mm_yx), @Const(nm_yx), @Const(mn_yx),
         @Const(ex_e), @Const(ey_e), @Const(ez_e),
         @Const(bx_e), @Const(by_e), @Const(bz_e),
+        @Const(b0x_e), @Const(b0y_e), @Const(b0z_e),
         @Const(mask_e), @Const(fab_idx::Int),
         V, H, cs, sn, g, y,
         w, z, r, inv_d, x, b,
@@ -1595,9 +1611,9 @@ end
             Ex_r = Float64(ex_e[fab_idx].arr[ig, jg, kg, s])
             Ey_r = Float64(ey_e[fab_idx].arr[ig, jg, kg, s])
             Ez_r = Float64(ez_e[fab_idx].arr[ig, jg, kg, s])
-            Bx_r = Float64(bx_e[fab_idx].arr[ig, jg, kg, s])
-            By_r = Float64(by_e[fab_idx].arr[ig, jg, kg, s])
-            Bz_r = Float64(bz_e[fab_idx].arr[ig, jg, kg, s])
+            Bx_r = Float64(bx_e[fab_idx].arr[ig, jg, kg, s]) + (b0x_e !== nothing ? Float64(b0x_e[fab_idx].arr[ig, jg, kg, s]) : 0.0)
+            By_r = Float64(by_e[fab_idx].arr[ig, jg, kg, s]) + (b0y_e !== nothing ? Float64(b0y_e[fab_idx].arr[ig, jg, kg, s]) : 0.0)
+            Bz_r = Float64(bz_e[fab_idx].arr[ig, jg, kg, s]) + (b0z_e !== nothing ? Float64(b0z_e[fab_idx].arr[ig, jg, kg, s]) : 0.0)
             sqrt2 = sqrt(2.0)
 
             if Bx_r == 0.0 && By_r == 0.0 && Bz_r == 0.0
@@ -1776,6 +1792,10 @@ function LH._gpu_solve_vlasov_local_implicit!(
     bx_e = _get_desc(fields.Bx).entries
     by_e = _get_desc(fields.By).entries
     bz_e = _get_desc(fields.Bz).entries
+    has_B0 = fields.has_B0[]
+    b0x_e = has_B0 ? _get_desc(fields.B0x).entries : nothing
+    b0y_e = has_B0 ? _get_desc(fields.B0y).entries : nothing
+    b0z_e = has_B0 ? _get_desc(fields.B0z).entries : nothing
     mask_e = active_mask !== nothing ? _get_desc(active_mask).entries : nothing
     gid_map = _gid_to_fab_map(fields.Ex)
 
@@ -1797,7 +1817,8 @@ function LH._gpu_solve_vlasov_local_implicit!(
                     n_chunk = min(g_sc.B, tot_nodes - node0)
                     _solve_local_implicit_dense_kernel!(backend, 64)(
                         patch.C, sp_c.coll_rate, sp_c.sqrt_idx,
-                        ex_e, ey_e, ez_e, bx_e, by_e, bz_e, mask_e, fab_idx,
+                        ex_e, ey_e, ez_e, bx_e, by_e, bz_e,
+                        b0x_e, b0y_e, b0z_e, mask_e, fab_idx,
                         g_sc.V, g_sc.H, g_sc.cs, g_sc.sn, g_sc.g, g_sc.y,
                         g_sc.w, g_sc.z, g_sc.r, g_sc.inv_diag, g_sc.x, g_sc.b,
                         node0, n_chunk, g_sc.mmax, nx, ny, nn, ix0, jy0, kz0, Mx, My, Mz,
@@ -1826,7 +1847,8 @@ function LH._gpu_solve_vlasov_local_implicit!(
                         sp_c.mm_yz, sp_c.mp_yz, sp_c.pm_yz,
                         sp_c.mm_xz, sp_c.np_xz, sp_c.pm_xz,
                         sp_c.mm_yx, sp_c.nm_yx, sp_c.mn_yx,
-                        ex_e, ey_e, ez_e, bx_e, by_e, bz_e, mask_e, fab_idx,
+                        ex_e, ey_e, ez_e, bx_e, by_e, bz_e,
+                        b0x_e, b0y_e, b0z_e, mask_e, fab_idx,
                         g_sc.V, g_sc.H, g_sc.cs, g_sc.sn, g_sc.g, g_sc.y,
                         g_sc.w, g_sc.z, g_sc.r, g_sc.inv_diag, g_sc.x, g_sc.b,
                         node0, n_chunk, g_sc.mmax, nx, ny, nn, nh, ix0, jy0, kz0,

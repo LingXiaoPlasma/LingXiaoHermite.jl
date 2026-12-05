@@ -30,6 +30,8 @@ mutable struct HermiteSimulation{ND, FT <: AbstractFloat, P, M, M64, U <: Abstra
     glm_cr::Float64
     glm_ce::Float64
     glm_ce_cr::Float64
+    bc_config::Union{Nothing, BoundaryConfig{ND}}
+    body::Union{Nothing, BodyConfig}
     const chunk_h::Int
     const units::U
     const rk_cache::RKStageCache{FT, ArrT}
@@ -44,6 +46,8 @@ function HermiteSimulation(
         stepper::Symbol = :bs32,
         maxwell_flux::Symbol = :central,
         bc_type::Symbol = :outflow,
+        bc_config::Union{Nothing, BoundaryConfig} = nothing,
+        body::Union{Nothing, BodyConfig} = nothing,
         adaptive_dt::Bool = false,
         rtol::Real = 1.0e-5,
         atol::Real = 1.0e-8,
@@ -111,12 +115,16 @@ function HermiteSimulation(
     end
     SS = eltype(states)
 
+    bc_typed = bc_config === nothing ? nothing :
+        (bc_config isa BoundaryConfig{ND} ? bc_config : throw(ArgumentError("bc_config dimension mismatch")))
+
     sim = HermiteSimulation{ND, FT, P, typeof(basis.D), typeof(basis_f64.D), typeof(units), SS, ArrT}(
         grid, basis, basis_f64, fields, states,
         0.0, 0, 0.0, Float64(cfl), Float64(wpe_wce),
         stepper, maxwell_flux, bc_type, adaptive_dt,
         Float64(rtol), Float64(atol),
         Float64(glm_ch), Float64(glm_cr), Float64(glm_ce), Float64(glm_ce_cr),
+        bc_typed, body,
         chunk_h, units, RKStageCache{FT, ArrT}(), TimerOutput(),
     )
     sim.dt = compute_cfl_dt(sim)
@@ -140,6 +148,8 @@ function HermiteSimulation(;
         stepper::Symbol = :bs32,
         maxwell_flux::Symbol = :central,
         bc_type::Symbol = :outflow,
+        bc_config::Union{Nothing, BoundaryConfig} = nothing,
+        body::Union{Nothing, BodyConfig} = nothing,
         adaptive_dt::Bool = false,
         rtol::Real = 1.0e-5,
         atol::Real = 1.0e-8,
@@ -168,6 +178,7 @@ function HermiteSimulation(;
         grid;
         species = species, wpe_wce = wpe_wce, cfl = cfl,
         stepper = stepper, maxwell_flux = maxwell_flux, bc_type = bc_type,
+        bc_config = bc_config, body = body,
         adaptive_dt = adaptive_dt, rtol = rtol, atol = atol,
         glm_ch = glm_ch, glm_cr = glm_cr, glm_ce = glm_ce, glm_ce_cr = glm_ce_cr,
         chunk_h = chunk_h, units = units,
@@ -220,6 +231,9 @@ function _step_impl!(
         dt_next = strang_imex_step!(sim, dt_use; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb, active_mask = active_mask)
     else
         throw(ArgumentError("Unsupported stepper :$(sim.stepper)"))
+    end
+    if sim.body !== nothing
+        apply_body_post_step!(sim, sim.body, dt_use)
     end
     sim.dt = dt_next
     return dt_next
@@ -296,29 +310,6 @@ end
 @inline _eval_spatial(val::Real, x::Float64, y::Float64, z::Float64) = Float64(val)
 @inline _eval_spatial(f::Function, x::Float64, y::Float64, z::Float64) = Float64(f(x, y, z))
 
-function _node_xyz(grid::HermiteGrid{ND}, ξ::SVector{P, Float64}, dx::NTuple{3, Float64}, i::Int, j::Int, k::Int, s::Int) where {ND, P}
-    plo = grid.prob_lo
-    if ND == 1
-        x = cell_node_coord(plo[1], dx[1], i, ξ[s])
-        return (x, 0.0, 0.0)
-    elseif ND == 2
-        ax = (s - 1) % P + 1
-        ay = (s - 1) ÷ P + 1
-        x = cell_node_coord(plo[1], dx[1], i, ξ[ax])
-        y = cell_node_coord(plo[2], dx[2], j, ξ[ay])
-        return (x, y, 0.0)
-    else
-        ax = (s - 1) % P + 1
-        rem = (s - 1) ÷ P
-        ay = rem % P + 1
-        az = rem ÷ P + 1
-        x = cell_node_coord(plo[1], dx[1], i, ξ[ax])
-        y = cell_node_coord(plo[2], dx[2], j, ξ[ay])
-        z = cell_node_coord(plo[3], dx[3], k, ξ[az])
-        return (x, y, z)
-    end
-end
-
 function _init_single_field!(
         mf::AMReX.JlMultiFab,
         fn::F,
@@ -366,7 +357,7 @@ function init_fields!(
     _init_single_field!(sim.fields.Bz, Bz, grid, ξ, dx)
     AMReX.set_val!(sim.fields.psi_B, 0.0)
     AMReX.set_val!(sim.fields.phi_E, 0.0)
-    fill_em_ghosts!(sim.fields, grid; bc_type = sim.bc_type, glm_B = sim.glm_ch > 0.0, glm_E = sim.glm_ce > 0.0)
+    fill_em_ghosts!(sim.fields, grid; bc_type = sim.bc_type, bc_config = sim.bc_config, glm_B = sim.glm_ch > 0.0, glm_E = sim.glm_ce > 0.0)
     sim.rk_cache.fsal_valid[] = false
     return sim
 end

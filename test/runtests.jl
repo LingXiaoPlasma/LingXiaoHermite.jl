@@ -22,6 +22,7 @@ try
         include("test_performance.jl")
         include("test_phase3_m3e1.jl")
         include("test_phase3_m3e2.jl")
+        include("test_magnetosphere_features.jl")
     end
 finally
     AMReX.amrex_finalize()

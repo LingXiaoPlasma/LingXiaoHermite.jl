@@ -524,6 +524,8 @@ function exchange_face_traces!(
         state::SpeciesState{ND, FT},
         grid::HermiteGrid{ND};
         bc_type::Symbol = :outflow,
+        bc_config::Union{Nothing, BoundaryConfig{ND}} = nothing,
+        species_idx::Int = 1,
         ext_trace_bc_cb = nothing,
     ) where {ND, FT <: AbstractFloat}
     if grid.is_gpu
@@ -558,6 +560,69 @@ function exchange_face_traces!(
     # 4. External coupling boundary callback or non-periodic physical domain BCs
     if ext_trace_bc_cb !== nothing
         ext_trace_bc_cb(state, grid)
+    elseif bc_config !== nothing && !all(per)
+        drx, dry, drz = grid.dom_bounds
+        xlo, xhi = first(drx), last(drx)
+        ylo, yhi = first(dry), last(dry)
+        zlo, zhi = first(drz), last(drz)
+        for ax in 1:ND
+            per[ax] && continue
+            fb_lo = bc_config.faces[2 * ax - 1]
+            fb_hi = bc_config.faces[2 * ax]
+            c_lo = (fb_lo.kind === :inflow || fb_lo.kind === :open) && 1 <= species_idx <= length(fb_lo.C_in) && !isempty(fb_lo.C_in[species_idx]) ? fb_lo.C_in[species_idx] : nothing
+            c_hi = (fb_hi.kind === :inflow || fb_hi.kind === :open) && 1 <= species_idx <= length(fb_hi.C_in) && !isempty(fb_hi.C_in[species_idx]) ? fb_hi.C_in[species_idx] : nothing
+            for patch in state.patches
+                rx, ry, rz = patch.rx, patch.ry, patch.rz
+                nx, ny, nz = length(rx), length(ry), length(rz)
+                C = patch.C
+                if ax == 1
+                    if first(rx) == xlo
+                        if c_lo !== nothing
+                            _fill_domain_trace_const_dense!(patch.x_lo_nbr, c_lo)
+                        else
+                            _fill_domain_trace_x!(patch.x_lo_nbr, C, 1, 1, P, ny, nz, Val(ND), fb_lo.kind)
+                        end
+                    end
+                    if last(rx) == xhi
+                        if c_hi !== nothing
+                            _fill_domain_trace_const_dense!(patch.x_hi_nbr, c_hi)
+                        else
+                            _fill_domain_trace_x!(patch.x_hi_nbr, C, nx, P, P, ny, nz, Val(ND), fb_hi.kind)
+                        end
+                    end
+                elseif ax == 2
+                    if first(ry) == ylo
+                        if c_lo !== nothing
+                            _fill_domain_trace_const_dense!(patch.y_lo_nbr, c_lo)
+                        else
+                            _fill_domain_trace_y!(patch.y_lo_nbr, C, 1, 1, P, nx, nz, Val(ND), fb_lo.kind)
+                        end
+                    end
+                    if last(ry) == yhi
+                        if c_hi !== nothing
+                            _fill_domain_trace_const_dense!(patch.y_hi_nbr, c_hi)
+                        else
+                            _fill_domain_trace_y!(patch.y_hi_nbr, C, ny, P, P, nx, nz, Val(ND), fb_hi.kind)
+                        end
+                    end
+                else
+                    if first(rz) == zlo
+                        if c_lo !== nothing
+                            _fill_domain_trace_const_dense!(patch.z_lo_nbr, c_lo)
+                        else
+                            _fill_domain_trace_z!(patch.z_lo_nbr, C, 1, 1, P, nx, ny, fb_lo.kind)
+                        end
+                    end
+                    if last(rz) == zhi
+                        if c_hi !== nothing
+                            _fill_domain_trace_const_dense!(patch.z_hi_nbr, c_hi)
+                        else
+                            _fill_domain_trace_z!(patch.z_hi_nbr, C, nz, P, P, nx, ny, fb_hi.kind)
+                        end
+                    end
+                end
+            end
+        end
     elseif !all(per)
         drx, dry, drz = grid.dom_bounds
         xlo, xhi = first(drx), last(drx)
@@ -592,6 +657,28 @@ function exchange_face_traces!(
                     end
                 end
             end
+        end
+    end
+    return nothing
+end
+
+function _fill_domain_trace_const_dense!(nbr::Array{FT, 6}, c_in::Vector{Float64}) where {FT}
+    Mx, My, Mz, nf, n1, n2 = size(nbr)
+    nh = Mx * My * Mz
+    @inbounds for j2 in 1:n2, j1 in 1:n1, f in 1:nf
+        off = ((j2 - 1) * n1 + (j1 - 1)) * nf * nh + (f - 1) * nh
+        for h in 1:nh
+            nbr[off + h] = FT(c_in[h])
+        end
+    end
+    return nothing
+end
+
+function _fill_domain_trace_const_sparse!(nbr::Array{FT, 4}, c_in::Vector{Float64}) where {FT}
+    nh, nf, n1, n2 = size(nbr)
+    @inbounds for j2 in 1:n2, j1 in 1:n1, f in 1:nf
+        for h in 1:nh
+            nbr[h, f, j1, j2] = FT(c_in[h])
         end
     end
     return nothing
@@ -1041,6 +1128,8 @@ function exchange_face_traces!(
         state::SparseSpeciesState{ND, FT},
         grid::HermiteGrid{ND};
         bc_type::Symbol = :outflow,
+        bc_config::Union{Nothing, BoundaryConfig{ND}} = nothing,
+        species_idx::Int = 1,
         ext_trace_bc_cb = nothing,
     ) where {ND, FT <: AbstractFloat}
     if grid.is_gpu
@@ -1072,6 +1161,52 @@ function exchange_face_traces!(
 
     if ext_trace_bc_cb !== nothing
         ext_trace_bc_cb(state, grid)
+    elseif bc_config !== nothing && !all(per)
+        drx, dry, drz = grid.dom_bounds
+        xlo, xhi = first(drx), last(drx)
+        ylo, yhi = first(dry), last(dry)
+        zlo, zhi = first(drz), last(drz)
+        modes = state.table.modes
+        for ax in 1:ND
+            per[ax] && continue
+            fb_lo = bc_config.faces[2 * ax - 1]
+            fb_hi = bc_config.faces[2 * ax]
+            c_lo = (fb_lo.kind === :inflow || fb_lo.kind === :open) && 1 <= species_idx <= length(fb_lo.C_in) && !isempty(fb_lo.C_in[species_idx]) ? fb_lo.C_in[species_idx] : nothing
+            c_hi = (fb_hi.kind === :inflow || fb_hi.kind === :open) && 1 <= species_idx <= length(fb_hi.C_in) && !isempty(fb_hi.C_in[species_idx]) ? fb_hi.C_in[species_idx] : nothing
+            for patch in state.patches
+                rx, ry, rz = patch.rx, patch.ry, patch.rz
+                nx, ny, nz = length(rx), length(ry), length(rz)
+                C = patch.C
+                if ax == 1
+                    if first(rx) == xlo
+                        c_lo !== nothing ? _fill_domain_trace_const_sparse!(patch.x_lo_nbr, c_lo) :
+                            _fill_domain_trace_sparse!(patch.x_lo_nbr, C, 1, 1, 1, P, ny, nz, Val(ND), modes, fb_lo.kind)
+                    end
+                    if last(rx) == xhi
+                        c_hi !== nothing ? _fill_domain_trace_const_sparse!(patch.x_hi_nbr, c_hi) :
+                            _fill_domain_trace_sparse!(patch.x_hi_nbr, C, nx, 1, P, P, ny, nz, Val(ND), modes, fb_hi.kind)
+                    end
+                elseif ax == 2
+                    if first(ry) == ylo
+                        c_lo !== nothing ? _fill_domain_trace_const_sparse!(patch.y_lo_nbr, c_lo) :
+                            _fill_domain_trace_sparse!(patch.y_lo_nbr, C, 1, 2, 1, P, nx, nz, Val(ND), modes, fb_lo.kind)
+                    end
+                    if last(ry) == yhi
+                        c_hi !== nothing ? _fill_domain_trace_const_sparse!(patch.y_hi_nbr, c_hi) :
+                            _fill_domain_trace_sparse!(patch.y_hi_nbr, C, ny, 2, P, P, nx, nz, Val(ND), modes, fb_hi.kind)
+                    end
+                else
+                    if first(rz) == zlo
+                        c_lo !== nothing ? _fill_domain_trace_const_sparse!(patch.z_lo_nbr, c_lo) :
+                            _fill_domain_trace_sparse!(patch.z_lo_nbr, C, 1, 3, 1, P, nx, ny, Val(3), modes, fb_lo.kind)
+                    end
+                    if last(rz) == zhi
+                        c_hi !== nothing ? _fill_domain_trace_const_sparse!(patch.z_hi_nbr, c_hi) :
+                            _fill_domain_trace_sparse!(patch.z_hi_nbr, C, nz, 3, P, P, nx, ny, Val(3), modes, fb_hi.kind)
+                    end
+                end
+            end
+        end
     elseif !all(per)
         drx, dry, drz = grid.dom_bounds
         xlo, xhi = first(drx), last(drx)

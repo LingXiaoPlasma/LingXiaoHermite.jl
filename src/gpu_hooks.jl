@@ -33,7 +33,7 @@ end
         ::AbstractAMReXGrid{ND},
         ::AbstractSpeciesState{ND, FT},
         ::Symbol,
-        ::Union{Nothing, Function},
+        ext_trace_bc_cb,
     )::Nothing where {ND, FT <: AbstractFloat}
     return _ka_ext_missing("_gpu_exchange_face_traces!")
 end

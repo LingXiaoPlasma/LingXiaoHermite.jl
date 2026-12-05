@@ -9,6 +9,48 @@ Electromagnetic fields (`Ex, Ey, Ez, Bx, By, Bz`), macroscopic moments
 (`Jx, Jy, Jz, rho`), and RK scratch buffers stored in AMReX `MultiFab`s
 (`ncomp = P^ND`, `nghost = 1` for E/B, `nghost = 0` for J/rho/RHS).
 """
+struct FaceBoundary
+    kind::Symbol
+    E_ext::NTuple{3, Float64}
+    B_ext::NTuple{3, Float64}
+    shield_B0::Bool
+    C_in::Vector{Vector{Float64}}
+end
+
+function FaceBoundary(
+        kind::Symbol = :outflow;
+        E_ext = (0.0, 0.0, 0.0),
+        B_ext = (0.0, 0.0, 0.0),
+        shield_B0::Bool = false,
+        C_in::Vector{Vector{Float64}} = Vector{Vector{Float64}}(),
+    )
+    kind in (:periodic, :outflow, :perfect_conductor, :reflect, :inflow, :open) ||
+        throw(ArgumentError("Unsupported FaceBoundary kind :$kind"))
+    return FaceBoundary(
+        kind,
+        (Float64(E_ext[1]), Float64(E_ext[2]), Float64(E_ext[3])),
+        (Float64(B_ext[1]), Float64(B_ext[2]), Float64(B_ext[3])),
+        shield_B0,
+        C_in,
+    )
+end
+
+struct BoundaryConfig{ND}
+    faces::NTuple{6, FaceBoundary}
+end
+
+function BoundaryConfig{ND}(
+        ;
+        x_lo::FaceBoundary = FaceBoundary(:outflow),
+        x_hi::FaceBoundary = FaceBoundary(:outflow),
+        y_lo::FaceBoundary = FaceBoundary(:outflow),
+        y_hi::FaceBoundary = FaceBoundary(:outflow),
+        z_lo::FaceBoundary = FaceBoundary(:outflow),
+        z_hi::FaceBoundary = FaceBoundary(:outflow),
+    ) where {ND}
+    return BoundaryConfig{ND}((x_lo, x_hi, y_lo, y_hi, z_lo, z_hi))
+end
+
 struct MaxwellFields{ND}
     P::Int
     n_nodes::Int
@@ -18,6 +60,10 @@ struct MaxwellFields{ND}
     Bx::AMReX.JlMultiFabAllocated
     By::AMReX.JlMultiFabAllocated
     Bz::AMReX.JlMultiFabAllocated
+    B0x::AMReX.JlMultiFabAllocated
+    B0y::AMReX.JlMultiFabAllocated
+    B0z::AMReX.JlMultiFabAllocated
+    has_B0::Base.RefValue{Bool}
     psi_B::AMReX.JlMultiFabAllocated
     phi_E::AMReX.JlMultiFabAllocated
     Jx::AMReX.JlMultiFabAllocated
@@ -62,6 +108,10 @@ function MaxwellFields(grid::HermiteGrid{ND}) where {ND}
         _alloc_em_mf(grid, nn, 1),
         _alloc_em_mf(grid, nn, 1),
         _alloc_em_mf(grid, nn, 1),
+        _alloc_em_mf(grid, nn, 1),
+        _alloc_em_mf(grid, nn, 1),
+        _alloc_em_mf(grid, nn, 1),
+        Ref(false),
         _alloc_em_mf(grid, nn, 1),
         _alloc_em_mf(grid, nn, 1),
         _alloc_em_mf(grid, nn, 0),
@@ -197,10 +247,235 @@ Exchange inter-patch, periodic, and MPI guard cells of `Ex, Ey, Ez, Bx, By, Bz`
 via `AMReX.fill_boundary!`, and apply non-periodic domain boundary conditions
 (`:outflow`, `:perfect_conductor`, or an external coupling callback `ext_em_bc_cb(fields, grid)`).
 """
+function init_background_B!(
+        fields::MaxwellFields{ND},
+        grid::HermiteGrid{ND},
+        basis;
+        Bx = 0.0,
+        By = 0.0,
+        Bz = 0.0,
+    ) where {ND}
+    return init_background_B!(
+        fields, grid,
+        (x, y, z) -> (
+            Bx isa Function ? Float64(Bx(x, y, z)) : Float64(Bx),
+            By isa Function ? Float64(By(x, y, z)) : Float64(By),
+            Bz isa Function ? Float64(Bz(x, y, z)) : Float64(Bz),
+        ),
+    )
+end
+
+function init_background_B!(
+        fields::MaxwellFields{ND},
+        grid::HermiteGrid{ND},
+        B0_fn::Function,
+    ) where {ND}
+    P = grid.P
+    nn = fields.n_nodes
+    basis = gll_basis(Val(P), Float64)
+    ξ = basis.ξ
+    plo = grid.prob_lo
+    geom = AMReX.geometry(grid, grid.coupling_level)
+    dx = AMReX.cell_sizes(geom)
+
+    AMReX.each_fab(fields.B0x) do mfi, vbx, b0x
+        b0y = AMReX.array4(fields.B0y, mfi)
+        b0z = AMReX.array4(fields.B0z, mfi)
+        rx, ry, rz = AMReX.bounds(vbx)
+        @inbounds for k in rz, j in ry, i in rx
+            for s in 1:nn
+                ax = ND == 1 ? s : ((s - 1) % P + 1)
+                ay = ND >= 2 ? (((s - 1) ÷ P) % P + 1) : 1
+                az = ND == 3 ? ((s - 1) ÷ (P * P) + 1) : 1
+                x = plo[1] + (i + 0.5 * (ξ[ax] + 1.0)) * dx[1]
+                y = ND >= 2 ? (plo[2] + (j + 0.5 * (ξ[ay] + 1.0)) * dx[2]) : 0.0
+                z = ND == 3 ? (plo[3] + (k + 0.5 * (ξ[az] + 1.0)) * dx[3]) : 0.0
+                bv = B0_fn(x, y, z)
+                b0x[i, j, k, s] = Float64(bv[1])
+                b0y[i, j, k, s] = Float64(bv[2])
+                b0z[i, j, k, s] = Float64(bv[3])
+            end
+        end
+    end
+    ones3 = (1.0, 1.0, 1.0)
+    per = grid.is_periodic
+    _fill_single_em_ghost!(fields.B0x, geom, grid.dom_bounds, P, Val(ND), per, ones3)
+    _fill_single_em_ghost!(fields.B0y, geom, grid.dom_bounds, P, Val(ND), per, ones3)
+    _fill_single_em_ghost!(fields.B0z, geom, grid.dom_bounds, P, Val(ND), per, ones3)
+    fields.has_B0[] = true
+    return fields
+end
+
+@inline function _fill_ghost_face_range!(arr, dom_bounds, P::Int, ::Val{ND}, ax::Int, is_lo::Bool, sign_bc::Float64, rx, ry, rz) where {ND}
+    drx, dry, drz = dom_bounds
+    xlo, xhi = first(drx), last(drx)
+    ylo, yhi = first(dry), last(dry)
+    zlo, zhi = first(drz), last(drz)
+    if ax == 1
+        ig = is_lo ? xlo - 1 : xhi + 1
+        ii = is_lo ? xlo : xhi
+        ((is_lo && first(rx) == xlo) || (!is_lo && last(rx) == xhi)) || return
+        for k in rz, j in ry
+            _fill_em_face_ghost_x!(arr, ig, ii, j, k, P, Val(ND), is_lo, sign_bc)
+        end
+    elseif ax == 2 && ND >= 2
+        jg = is_lo ? ylo - 1 : yhi + 1
+        ji = is_lo ? ylo : yhi
+        ((is_lo && first(ry) == ylo) || (!is_lo && last(ry) == yhi)) || return
+        for k in rz, i in rx
+            _fill_em_face_ghost_y!(arr, i, jg, ji, k, P, Val(ND), is_lo, sign_bc)
+        end
+    elseif ax == 3 && ND == 3
+        kg = is_lo ? zlo - 1 : zhi + 1
+        ki = is_lo ? zlo : zhi
+        ((is_lo && first(rz) == zlo) || (!is_lo && last(rz) == zhi)) || return
+        for j in ry, i in rx
+            _fill_em_face_ghost_z!(arr, i, j, kg, ki, P, is_lo, sign_bc)
+        end
+    end
+    return nothing
+end
+
+function _fill_em_ghosts_config!(
+        fields::MaxwellFields{ND},
+        grid::HermiteGrid{ND},
+        bc_config::BoundaryConfig{ND},
+        glm_B::Bool,
+        glm_E::Bool,
+    ) where {ND}
+    P = grid.P
+    dom_bounds = grid.dom_bounds
+    drx, dry, drz = dom_bounds
+    xlo, xhi = first(drx), last(drx)
+    ylo, yhi = first(dry), last(dry)
+    zlo, zhi = first(drz), last(drz)
+    per = grid.is_periodic
+    has_B0 = fields.has_B0[]
+
+    AMReX.each_fab(fields.Ex) do mfi, vbx, ex
+        ey = AMReX.array4(fields.Ey, mfi)
+        ez = AMReX.array4(fields.Ez, mfi)
+        bx = AMReX.array4(fields.Bx, mfi)
+        by = AMReX.array4(fields.By, mfi)
+        bz = AMReX.array4(fields.Bz, mfi)
+        b0x = has_B0 ? AMReX.array4(fields.B0x, mfi) : bx
+        b0y = has_B0 ? AMReX.array4(fields.B0y, mfi) : by
+        b0z = has_B0 ? AMReX.array4(fields.B0z, mfi) : bz
+        psi = glm_B ? AMReX.array4(fields.psi_B, mfi) : ex
+        phi = glm_E ? AMReX.array4(fields.phi_E, mfi) : ex
+        rx, ry, rz = AMReX.bounds(vbx)
+
+        # Non-inflow faces first so active inflow faces win at shared corners
+        @inbounds for inflow_pass in (false, true)
+            for ax in 1:ND
+                per[ax] && continue
+                for (is_lo, face_idx) in ((true, 2 * ax - 1), (false, 2 * ax))
+                    fb = bc_config.faces[face_idx]
+                    (fb.kind === :inflow) == inflow_pass || continue
+                    if !inflow_pass
+                        is_pec = fb.kind === :perfect_conductor || fb.kind === :reflect
+                        se = is_pec ? (ax == 1 ? (1.0, -1.0, -1.0) : ax == 2 ? (-1.0, 1.0, -1.0) : (-1.0, -1.0, 1.0)) : (1.0, 1.0, 1.0)
+                        sb = is_pec ? (ax == 1 ? (-1.0, 1.0, 1.0) : ax == 2 ? (1.0, -1.0, 1.0) : (1.0, 1.0, -1.0)) : (1.0, 1.0, 1.0)
+                        sg = is_pec ? -1.0 : 1.0
+                        _fill_ghost_face_range!(ex, dom_bounds, P, Val(ND), ax, is_lo, se[1], rx, ry, rz)
+                        _fill_ghost_face_range!(ey, dom_bounds, P, Val(ND), ax, is_lo, se[2], rx, ry, rz)
+                        _fill_ghost_face_range!(ez, dom_bounds, P, Val(ND), ax, is_lo, se[3], rx, ry, rz)
+                        _fill_ghost_face_range!(bx, dom_bounds, P, Val(ND), ax, is_lo, sb[1], rx, ry, rz)
+                        _fill_ghost_face_range!(by, dom_bounds, P, Val(ND), ax, is_lo, sb[2], rx, ry, rz)
+                        _fill_ghost_face_range!(bz, dom_bounds, P, Val(ND), ax, is_lo, sb[3], rx, ry, rz)
+                        glm_B && _fill_ghost_face_range!(psi, dom_bounds, P, Val(ND), ax, is_lo, sg, rx, ry, rz)
+                        glm_E && _fill_ghost_face_range!(phi, dom_bounds, P, Val(ND), ax, is_lo, sg, rx, ry, rz)
+                    else
+                        shield = fb.shield_B0 && has_B0
+                        Eext = fb.E_ext; Bext = fb.B_ext
+                        if ax == 1 && ((is_lo && first(rx) == xlo) || (!is_lo && last(rx) == xhi))
+                            ig = is_lo ? xlo - 1 : xhi + 1
+                            ii = is_lo ? xlo : xhi
+                            ax_src = is_lo ? 1 : P; ax_dst = is_lo ? P : 1
+                            for k in rz, j in ry
+                                if ND == 1
+                                    ex[ig, j, k, ax_dst] = Eext[1]; ey[ig, j, k, ax_dst] = Eext[2]; ez[ig, j, k, ax_dst] = Eext[3]
+                                    bx[ig, j, k, ax_dst] = Bext[1] - (shield ? b0x[ii, j, k, ax_src] : 0.0)
+                                    by[ig, j, k, ax_dst] = Bext[2] - (shield ? b0y[ii, j, k, ax_src] : 0.0)
+                                    bz[ig, j, k, ax_dst] = Bext[3] - (shield ? b0z[ii, j, k, ax_src] : 0.0)
+                                    glm_B && (psi[ig, j, k, ax_dst] = 0.0)
+                                    glm_E && (phi[ig, j, k, ax_dst] = 0.0)
+                                elseif ND == 2
+                                    for ay in 1:P
+                                        ss = node_index_2d(ax_src, ay, P); sd = node_index_2d(ax_dst, ay, P)
+                                        ex[ig, j, k, sd] = Eext[1]; ey[ig, j, k, sd] = Eext[2]; ez[ig, j, k, sd] = Eext[3]
+                                        bx[ig, j, k, sd] = Bext[1] - (shield ? b0x[ii, j, k, ss] : 0.0)
+                                        by[ig, j, k, sd] = Bext[2] - (shield ? b0y[ii, j, k, ss] : 0.0)
+                                        bz[ig, j, k, sd] = Bext[3] - (shield ? b0z[ii, j, k, ss] : 0.0)
+                                        glm_B && (psi[ig, j, k, sd] = 0.0)
+                                        glm_E && (phi[ig, j, k, sd] = 0.0)
+                                    end
+                                else
+                                    for az in 1:P, ay in 1:P
+                                        ss = node_index_3d(ax_src, ay, az, P); sd = node_index_3d(ax_dst, ay, az, P)
+                                        ex[ig, j, k, sd] = Eext[1]; ey[ig, j, k, sd] = Eext[2]; ez[ig, j, k, sd] = Eext[3]
+                                        bx[ig, j, k, sd] = Bext[1] - (shield ? b0x[ii, j, k, ss] : 0.0)
+                                        by[ig, j, k, sd] = Bext[2] - (shield ? b0y[ii, j, k, ss] : 0.0)
+                                        bz[ig, j, k, sd] = Bext[3] - (shield ? b0z[ii, j, k, ss] : 0.0)
+                                        glm_B && (psi[ig, j, k, sd] = 0.0)
+                                        glm_E && (phi[ig, j, k, sd] = 0.0)
+                                    end
+                                end
+                            end
+                        elseif ax == 2 && ND >= 2 && ((is_lo && first(ry) == ylo) || (!is_lo && last(ry) == yhi))
+                            jg = is_lo ? ylo - 1 : yhi + 1
+                            ji = is_lo ? ylo : yhi
+                            ay_src = is_lo ? 1 : P; ay_dst = is_lo ? P : 1
+                            for k in rz, i in rx
+                                if ND == 2
+                                    for axn in 1:P
+                                        ss = node_index_2d(axn, ay_src, P); sd = node_index_2d(axn, ay_dst, P)
+                                        ex[i, jg, k, sd] = Eext[1]; ey[i, jg, k, sd] = Eext[2]; ez[i, jg, k, sd] = Eext[3]
+                                        bx[i, jg, k, sd] = Bext[1] - (shield ? b0x[i, ji, k, ss] : 0.0)
+                                        by[i, jg, k, sd] = Bext[2] - (shield ? b0y[i, ji, k, ss] : 0.0)
+                                        bz[i, jg, k, sd] = Bext[3] - (shield ? b0z[i, ji, k, ss] : 0.0)
+                                        glm_B && (psi[i, jg, k, sd] = 0.0)
+                                        glm_E && (phi[i, jg, k, sd] = 0.0)
+                                    end
+                                else
+                                    for az in 1:P, axn in 1:P
+                                        ss = node_index_3d(axn, ay_src, az, P); sd = node_index_3d(axn, ay_dst, az, P)
+                                        ex[i, jg, k, sd] = Eext[1]; ey[i, jg, k, sd] = Eext[2]; ez[i, jg, k, sd] = Eext[3]
+                                        bx[i, jg, k, sd] = Bext[1] - (shield ? b0x[i, ji, k, ss] : 0.0)
+                                        by[i, jg, k, sd] = Bext[2] - (shield ? b0y[i, ji, k, ss] : 0.0)
+                                        bz[i, jg, k, sd] = Bext[3] - (shield ? b0z[i, ji, k, ss] : 0.0)
+                                        glm_B && (psi[i, jg, k, sd] = 0.0)
+                                        glm_E && (phi[i, jg, k, sd] = 0.0)
+                                    end
+                                end
+                            end
+                        elseif ax == 3 && ND == 3 && ((is_lo && first(rz) == zlo) || (!is_lo && last(rz) == zhi))
+                            kg = is_lo ? zlo - 1 : zhi + 1
+                            ki = is_lo ? zlo : zhi
+                            az_src = is_lo ? 1 : P; az_dst = is_lo ? P : 1
+                            for j in ry, i in rx, ay in 1:P, axn in 1:P
+                                ss = node_index_3d(axn, ay, az_src, P); sd = node_index_3d(axn, ay, az_dst, P)
+                                ex[i, j, kg, sd] = Eext[1]; ey[i, j, kg, sd] = Eext[2]; ez[i, j, kg, sd] = Eext[3]
+                                bx[i, j, kg, sd] = Bext[1] - (shield ? b0x[i, j, ki, ss] : 0.0)
+                                by[i, j, kg, sd] = Bext[2] - (shield ? b0y[i, j, ki, ss] : 0.0)
+                                bz[i, j, kg, sd] = Bext[3] - (shield ? b0z[i, j, ki, ss] : 0.0)
+                                glm_B && (psi[i, j, kg, sd] = 0.0)
+                                glm_E && (phi[i, j, kg, sd] = 0.0)
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return nothing
+end
+
 function fill_em_ghosts!(
         fields::MaxwellFields{ND},
         grid::HermiteGrid{ND};
         bc_type::Symbol = :outflow,
+        bc_config::Union{Nothing, BoundaryConfig{ND}} = nothing,
         ext_em_bc_cb = nothing,
         glm_B::Bool = false,
         glm_E::Bool = false,
@@ -216,6 +491,18 @@ function fill_em_ghosts!(
         AMReX.fill_boundary!(fields.Bz, geom)
         glm_B && AMReX.fill_boundary!(fields.psi_B, geom)
         glm_E && AMReX.fill_boundary!(fields.phi_E, geom)
+        return nothing
+    end
+    if bc_config !== nothing && !grid.is_gpu
+        AMReX.fill_boundary!(fields.Ex, geom)
+        AMReX.fill_boundary!(fields.Ey, geom)
+        AMReX.fill_boundary!(fields.Ez, geom)
+        AMReX.fill_boundary!(fields.Bx, geom)
+        AMReX.fill_boundary!(fields.By, geom)
+        AMReX.fill_boundary!(fields.Bz, geom)
+        glm_B && AMReX.fill_boundary!(fields.psi_B, geom)
+        glm_E && AMReX.fill_boundary!(fields.phi_E, geom)
+        _fill_em_ghosts_config!(fields, grid, bc_config, glm_B, glm_E)
         return nothing
     end
     dom_bounds = grid.dom_bounds

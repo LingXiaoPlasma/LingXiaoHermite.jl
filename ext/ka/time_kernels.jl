@@ -9,6 +9,7 @@
         out_buf,
         @Const(ex_e), @Const(ey_e), @Const(ez_e),
         @Const(bx_e), @Const(by_e), @Const(bz_e),
+        @Const(b0x_e), @Const(b0y_e), @Const(b0z_e),
         @Const(max_nx::Int), @Const(max_ny::Int), @Const(max_nz::Int),
         @Const(n_fabs::Int), @Const(nn::Int),
     )
@@ -32,7 +33,9 @@
             j = Int(e.valid_lo[2]) + ty0
             k = Int(e.valid_lo[3]) + tz0
             exv = e.arr[i, j, k, s]; eyv = ey_e[f].arr[i, j, k, s]; ezv = ez_e[f].arr[i, j, k, s]
-            bxv = bx_e[f].arr[i, j, k, s]; byv = by_e[f].arr[i, j, k, s]; bzv = bz_e[f].arr[i, j, k, s]
+            bxv = bx_e[f].arr[i, j, k, s] + (b0x_e !== nothing ? b0x_e[f].arr[i, j, k, s] : 0.0)
+            byv = by_e[f].arr[i, j, k, s] + (b0y_e !== nothing ? b0y_e[f].arr[i, j, k, s] : 0.0)
+            bzv = bz_e[f].arr[i, j, k, s] + (b0z_e !== nothing ? b0z_e[f].arr[i, j, k, s] : 0.0)
             e2 = exv * exv + eyv * eyv + ezv * ezv
             b2 = bxv * bxv + byv * byv + bzv * bzv
             e2 > e2m && (e2m = e2)
@@ -80,6 +83,10 @@ function LH._gpu_scan_max_EB(
 
     d_ey = _get_desc(fields.Ey); d_ez = _get_desc(fields.Ez)
     d_bx = _get_desc(fields.Bx); d_by = _get_desc(fields.By); d_bz = _get_desc(fields.Bz)
+    has_B0 = fields.has_B0[]
+    b0x_e = has_B0 ? _get_desc(fields.B0x).entries : nothing
+    b0y_e = has_B0 ? _get_desc(fields.B0y).entries : nothing
+    b0z_e = has_B0 ? _get_desc(fields.B0z).entries : nothing
     sc = _get_red_scratch(backend)
     ng = min(_RED_MAX_GROUPS, cld(tot, 256))
     vals = _with_ext_stream(; sync_on_exit = true) do
@@ -87,6 +94,7 @@ function LH._gpu_scan_max_EB(
             sc.d_buf,
             d_ex.entries, d_ey.entries, d_ez.entries,
             d_bx.entries, d_by.entries, d_bz.entries,
+            b0x_e, b0y_e, b0z_e,
             mx, my, mz, n_fabs, fields.n_nodes;
             ndrange = ng * 256,
         )
