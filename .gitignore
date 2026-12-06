@@ -2,6 +2,8 @@ Manifest.toml
 *.jld2
 *.vtr
 *.vtu
+*.bin
+*.csv
 plt*/
 Backtrace.*
 *.jl.cov
