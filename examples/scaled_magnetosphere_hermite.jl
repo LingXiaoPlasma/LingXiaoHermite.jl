@@ -64,7 +64,8 @@ function _build_inflow_hermite_vector(
         vz::Float64,
         vtx::Float64,
         vty::Float64,
-        vtz::Float64,
+        vtz::Float64;
+        max_deg::Int = typemax(Int),
     )::Vector{Float64}
     Mx, My, Mz = sp.M
     cx = Vector{Float64}(undef, Mx)
@@ -78,7 +79,7 @@ function _build_inflow_hermite_vector(
         vec = Vector{Float64}(undef, Mx * My * Mz)
         idx = 1
         @inbounds for p in 1:Mz, m in 1:My, n in 1:Mx
-            vec[idx] = dens * cx[n] * cy[m] * cz[p]
+            vec[idx] = (n + m + p - 3) <= max_deg ? dens * cx[n] * cy[m] * cz[p] : 0.0
             idx += 1
         end
         return vec
@@ -86,7 +87,7 @@ function _build_inflow_hermite_vector(
         vec = Vector{Float64}(undef, tbl.n_modes)
         @inbounds for h in 1:tbl.n_modes
             n, m, p = tbl.modes[h]
-            vec[h] = dens * cx[n + 1] * cy[m + 1] * cz[p + 1]
+            vec[h] = (n + m + p) <= max_deg ? dens * cx[n + 1] * cy[m + 1] * cz[p + 1] : 0.0
         end
         return vec
     end
@@ -141,6 +142,7 @@ function _extract_cell_fields(
         B_imf::Float64,
         E_va_mag::Float64,
         E_sw_mag::Float64,
+        imf_sign::Float64 = -1.0,
     )
     grid = sim.grid
     nx, ny = grid.n_cells[1], grid.n_cells[2]
@@ -248,33 +250,55 @@ function _extract_cell_fields(
     rms_rhoq_sh = n_sh > 0 ? sqrt(rhoq_sq / n_sh) : 0.0
 
     # Subsolar bow-shock & magnetopause locations along y ~ 0
-    j_mid = argmin(abs.(yr_di))
-    dx_di = xr_di[2] - xr_di[1]
-    x_bs = xr_di[1]
+    abs_y = abs.(yr_di)
+    min_ay = minimum(abs_y)
+    j_rows = findall(v -> abs(v - min_ay) <= 1.0e-9 + 1.0e-6, abs_y)
+    x_bs = NaN
+    x_mp = NaN
+    prev_by = NaN
+    prev_x = NaN
     for i in 1:nx
-        xr_di[i] >= -R_body_di && break
-        if ni_mat[i, j_mid] > 1.35
-            x_bs = xr_di[i]
-            break
+        x = xr_di[i]
+        x >= -R_body_di && break
+        ni_c = sum(@view ni_mat[i, j_rows]) / length(j_rows)
+        by_c = sum(@view by_mat[i, j_rows]) / length(j_rows)
+        if isnan(x_bs) && ni_c >= 1.5
+            x_bs = x
         end
-    end
-    p_dyn = 1.0 # normalized to rho_sw u_sw^2 => B_mp / B_imf threshold ~ sqrt(2 * M_A^2 * ...)
-    # Standard magnetopause criterion matching Fluid/Boltz/LBM: subsolar B_tot^2/2 = P_dyn => |B_tot|/B_imf >= sqrt(2)*3.5
-    b_mp_thresh = sqrt(2.0) * 3.5
-    x_mp = -R_body_di
-    for i in nx:-1:1
-        xr_di[i] >= -R_body_di && continue
-        bm = sqrt(bx_mat[i, j_mid]^2 + by_mat[i, j_mid]^2 + bz_mat[i, j_mid]^2)
-        if bm >= b_mp_thresh
-            x_mp = xr_di[i]
-            if i > 1
-                bm_l = sqrt(bx_mat[i - 1, j_mid]^2 + by_mat[i - 1, j_mid]^2 + bz_mat[i - 1, j_mid]^2)
-                if bm_l < b_mp_thresh
-                    frac = (b_mp_thresh - bm_l) / max(bm - bm_l, 1.0e-12)
-                    x_mp = xr_di[i - 1] + frac * dx_di
-                end
+        if imf_sign < 0.0
+            if !isnan(prev_by) && prev_by <= 0.0 && by_c > 0.0
+                alpha = abs(prev_by) / max(1.0e-30, abs(prev_by) + abs(by_c))
+                x_mp = prev_x + alpha * (x - prev_x)
             end
-            break
+        end
+        prev_by = by_c
+        prev_x = x
+    end
+    if isnan(x_mp) && imf_sign >= 0.0
+        dx_di = xr_di[2] - xr_di[1]
+        b_mp_thresh = sqrt(2.0) * 3.5
+        for i in nx:-1:1
+            xr_di[i] >= -R_body_di && continue
+            bm = 0.0
+            for j in j_rows
+                bm += sqrt(bx_mat[i, j]^2 + by_mat[i, j]^2 + bz_mat[i, j]^2)
+            end
+            bm /= length(j_rows)
+            if bm >= b_mp_thresh
+                x_mp = xr_di[i]
+                if i > 1
+                    bm_l = 0.0
+                    for j in j_rows
+                        bm_l += sqrt(bx_mat[i - 1, j]^2 + by_mat[i - 1, j]^2 + bz_mat[i - 1, j]^2)
+                    end
+                    bm_l /= length(j_rows)
+                    if bm_l < b_mp_thresh
+                        frac = (b_mp_thresh - bm_l) / max(bm - bm_l, 1.0e-12)
+                        x_mp = xr_di[i - 1] + frac * dx_di
+                    end
+                end
+                break
+            end
         end
     end
 
@@ -298,13 +322,90 @@ function _extract_cell_fields(
     )
 end
 
+function _apply_outflow_sponge!(
+        sim::LingXiaoHermite.AbstractPlasmaSimulation,
+        dt_s::Float64,
+        x_lo_de::Float64,
+        x_hi_de::Float64,
+        y_lo_de::Float64,
+        y_hi_de::Float64,
+        dx_de::Float64,
+        E_sw_z::Float64,
+        c_in_e::Vector{Float64},
+        c_in_i::Vector{Float64},
+    )
+    w_sp = 4.0 * dx_de
+    x_sp = x_hi_de - w_sp
+    y_sp = y_hi_de - w_sp
+    sigma = 0.25
+    nn = sim.grid.P^2
+
+    AMReX.each_fab(sim.fields.Ex) do mfi, vbx, ex
+        ey = AMReX.array4(sim.fields.Ey, mfi)
+        ez = AMReX.array4(sim.fields.Ez, mfi)
+        bz = AMReX.array4(sim.fields.Bz, mfi)
+        rx, ry, rz = AMReX.bounds(vbx)
+        k = first(rz)
+        @inbounds for j in ry, i in rx
+            x = x_lo_de + (i + 0.5) * dx_de
+            y = y_lo_de + (j + 0.5) * dx_de
+            wx = x > x_sp ? ((x - x_sp) / w_sp)^2 : 0.0
+            wy = abs(y) > y_sp ? ((abs(y) - y_sp) / w_sp)^2 : 0.0
+            w = max(wx, wy)
+            w <= 0.0 && continue
+            d = exp(-sigma * w * dt_s)
+            for s in 1:nn
+                ex[i, j, k, s] *= d
+                ey[i, j, k, s] *= d
+                ez[i, j, k, s] = E_sw_z + d * (ez[i, j, k, s] - E_sw_z)
+                bz[i, j, k, s] *= d
+            end
+        end
+    end
+
+    for (si, c_ref) in ((1, c_in_e), (2, c_in_i))
+        st = sim.species_states[si]
+        if st isa SparseSpeciesState
+            nh = st.table.n_modes
+            modes = st.table.modes
+            for patch in st.patches
+                C = patch.C
+                pnx, pny = length(patch.rx), length(patch.ry)
+                ix0, jy0 = first(patch.rx) - 1, first(patch.ry) - 1
+                @inbounds for jy in 1:pny, ix in 1:pnx
+                    x = x_lo_de + (ix0 + ix - 0.5) * dx_de
+                    y = y_lo_de + (jy0 + jy - 0.5) * dx_de
+                    wx = x > x_sp ? ((x - x_sp) / w_sp)^2 : 0.0
+                    wy = abs(y) > y_sp ? ((abs(y) - y_sp) / w_sp)^2 : 0.0
+                    w = max(wx, wy)
+                    w <= 0.0 && continue
+                    d = exp(-sigma * w * dt_s)
+                    cell_off = ((ix - 1) + pnx * (jy - 1)) * nn * nh
+                    for s in 1:nn
+                        s_off = cell_off + (s - 1) * nh
+                        for h in 1:nh
+                            n, m, q = modes[h]
+                            if n + m + q >= 2
+                                C[s_off + h] = c_ref[h] + d * (C[s_off + h] - c_ref[h])
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return nothing
+end
+
 function run_scaled_magnetosphere_hermite()
-    dx_di = parse(Float64, get(ENV, "DX_DI", "1.6"))
-    P_order = parse(Int, get(ENV, "P_ORDER", "2"))
-    H_order = parse(Int, get(ENV, "H_ORDER", "6"))
+    dx_di = parse(Float64, get(ENV, "DX_DI", "0.8"))
+    P_order = parse(Int, get(ENV, "P_ORDER", "1"))
+    H_order = parse(Int, get(ENV, "H_ORDER", "4"))
     imf_sign = parse(Float64, get(ENV, "IMF_SIGN", "-1.0"))
     va_over_c = parse(Float64, get(ENV, "VA_OVER_C", "0.06"))
-    cfl = parse(Float64, get(ENV, "CFL", "0.25"))
+    cfl = parse(Float64, get(ENV, "CFL", "0.20"))
+    stepper = Symbol(strip(get(ENV, "STEPPER", "imex_ars222")))
+    hyper_nu = parse(Float64, get(ENV, "HYPER_NU", "2.0"))
     t_end_di = parse(Float64, get(ENV, "T_END_DI", "11.52"))
     diag_every_t = parse(Float64, get(ENV, "DIAG_EVERY_T", "0.2"))
     max_steps = parse(Int, get(ENV, "MAX_STEPS", "0"))
@@ -347,28 +448,28 @@ function run_scaled_magnetosphere_hermite()
     vth_i = sqrt(0.5 * beta_i) * va_over_c
     vth_e = sqrt(0.5 * beta_e * (m_i / m_e)) * va_over_c
 
-    # Centered (u = 0) Hermite bases so collar relaxation corresponds to calm plasma at v = 0
-    α_e = max(sqrt(2.0) * vth_e, 0.25)
-    α_i = max(sqrt(2.0) * vth_i, 0.16)
+    # Centered (u = 0) Hermite bases with post-shock margin so v_T_sheath < alpha
+    α_e = max(sqrt(2.0) * vth_e, 0.75)
+    α_i = max(sqrt(2.0) * vth_i, 0.35)
     mode_set = TotalDegreeModes(H_order)
     sp_e = HermiteSpecies(
         :e; q = -1.0, m = m_e, mode_set = mode_set,
-        alpha = (α_e, α_e, α_e), collisions = HyperCollisions(0.5, 4),
+        alpha = (α_e, α_e, α_e), collisions = HyperCollisions(hyper_nu, 4),
     )
     sp_i = HermiteSpecies(
         :i; q = 1.0, m = m_i, mode_set = mode_set,
-        alpha = (α_i, α_i, α_i), collisions = HyperCollisions(0.5, 4),
+        alpha = (α_i, α_i, α_i), collisions = HyperCollisions(hyper_nu, 4),
     )
 
-    c_in_e = _build_inflow_hermite_vector(sp_e, 1.0, u_sw, 0.0, 0.0, vth_e, vth_e, vth_e)
-    c_in_i = _build_inflow_hermite_vector(sp_i, 1.0, u_sw, 0.0, 0.0, vth_i, vth_i, vth_i)
+    c_in_e = _build_inflow_hermite_vector(sp_e, 1.0, u_sw, 0.0, 0.0, vth_e, vth_e, vth_e; max_deg = 2)
+    c_in_i = _build_inflow_hermite_vector(sp_i, 1.0, u_sw, 0.0, 0.0, vth_i, vth_i, vth_i; max_deg = 2)
 
     bc_cfg = BoundaryConfig{2}(
         ;
         x_lo = FaceBoundary(:inflow; E_ext = E_sw_vec, B_ext = B_imf_vec, shield_B0 = true, C_in = [c_in_e, c_in_i]),
         x_hi = FaceBoundary(:outflow),
-        y_lo = FaceBoundary(:inflow; E_ext = E_sw_vec, B_ext = B_imf_vec, shield_B0 = false, C_in = [c_in_e, c_in_i]),
-        y_hi = FaceBoundary(:inflow; E_ext = E_sw_vec, B_ext = B_imf_vec, shield_B0 = false, C_in = [c_in_e, c_in_i]),
+        y_lo = FaceBoundary(:outflow),
+        y_hi = FaceBoundary(:outflow),
     )
 
     n_reservoir = 0.35
@@ -393,13 +494,15 @@ function run_scaled_magnetosphere_hermite()
         species = [sp_e, sp_i],
         wpe_wce = wpe_wce,
         cfl = cfl,
-        stepper = :strang_imex,
+        stepper = stepper,
         maxwell_flux = :upwind,
         bc_type = :outflow,
         bc_config = bc_cfg,
         body = body,
         glm_ch = 1.0,
         glm_cr = 0.18,
+        glm_ce = 1.0,
+        glm_ce_cr = 0.18,
     )
 
     m_dip_de = 400.0 * (di_over_de^2) * B_imf
@@ -408,28 +511,23 @@ function run_scaled_magnetosphere_hermite()
     b0y_fn(x, y, z) = m_dip_de * (x * x - y * y) / max(x * x + y * y, r_soft2)^2
     init_background_B!(sim.fields, sim.grid, sim.basis_f64; Bx = b0x_fn, By = b0y_fn, Bz = 0.0)
 
-    r1_de = R_mp_init_de
-    r2_de = 2.5 * R_mp_init_de
+    r1_de = 6.5 * di_over_de
+    r2_de = 17.5 * di_over_de
     bx1_fn(x, y, z) = _shielded_delta_B_2d(x, y, m_dip_de, B_imf_vec, r1_de, r2_de)[1]
     by1_fn(x, y, z) = _shielded_delta_B_2d(x, y, m_dip_de, B_imf_vec, r1_de, r2_de)[2]
-    init_fields!(sim; Ex = 0.0, Ey = 0.0, Ez = E_sw_vec[3], Bx = bx1_fn, By = by1_fn, Bz = 0.0)
 
-    function n_init_fn(x, y, z)
-        r = hypot(x, y)
-        if r <= R_body_de
-            return n_reservoir
-        elseif r < R_collar_de
-            w = 0.5 * (1.0 + cos(Float64(pi) * (r - R_body_de) / (R_collar_de - R_body_de)))
-            return w * n_reservoir + (1.0 - w) * 1.0
-        else
-            return 1.0
-        end
-    end
-    vx_init_fn(x, y, z) = hypot(x, y) < R_collar_de ? 0.0 : u_sw
+    tanh_width_de = 1.5 * di_over_de
+    f_tap(x, y) = 0.5 * (1.0 + tanh((hypot(x, y) - R_mp_init_de) / tanh_width_de))
+    n_init_fn(x, y, z) = n_reservoir + (1.0 - n_reservoir) * f_tap(x, y)
+    vx_init_fn(x, y, z) = u_sw * f_tap(x, y)
+    ez_init_fn(x, y, z) = -vx_init_fn(x, y, z) * (b0y_fn(x, y, z) + by1_fn(x, y, z))
+
+    init_fields!(sim; Ex = 0.0, Ey = 0.0, Ez = ez_init_fn, Bx = bx1_fn, By = by1_fn, Bz = 0.0)
+
     init_maxwellian!(sim, 1; density = n_init_fn, Vx = vx_init_fn, Vy = 0.0, Vz = 0.0, vTx = vth_e, vTy = vth_e, vTz = vth_e)
     init_maxwellian!(sim, 2; density = n_init_fn, Vx = vx_init_fn, Vy = 0.0, Vz = 0.0, vTx = vth_i, vTy = vth_i, vTz = vth_i)
     apply_body_post_step!(sim, body, 1.0)
-    fill_em_ghosts!(sim.fields, sim.grid; bc_type = sim.bc_type, bc_config = sim.bc_config, glm_B = true, glm_E = false)
+    fill_em_ghosts!(sim.fields, sim.grid; bc_type = sim.bc_type, bc_config = sim.bc_config, glm_B = true, glm_E = sim.glm_ce > 0.0)
 
     sim.dt = min(compute_cfl_dt(sim; include_plasma_stiffness = false), 0.35)
     t_end_omega = t_end_di / omega_ci
@@ -453,7 +551,7 @@ function run_scaled_magnetosphere_hermite()
     last_ext = nothing
 
     function _record(wall_s::Float64)
-        ext = _extract_cell_fields(sim, xr_di, yr_di, R_body_di, R_collar_di, B_imf, E_va_mag, E_sw_mag)
+        ext = _extract_cell_fields(sim, xr_di, yr_di, R_body_di, R_collar_di, B_imf, E_va_mag, E_sw_mag, imf_sign)
         last_ext = ext
         gd = compute_diagnostics(sim)
         t_di = sim.t * omega_ci
@@ -480,15 +578,25 @@ function run_scaled_magnetosphere_hermite()
             end
             dt_step = min(compute_cfl_dt(sim; include_plasma_stiffness = false), 0.35, t_end_omega - sim.t)
             step!(sim; dt = dt_step)
+            _apply_outflow_sponge!(sim, dt_step, x_lo_de, x_hi_de, y_lo_de, y_hi_de, dx_di * di_over_de, E_sw_vec[3], c_in_e, c_in_i)
+            ex_max = AMReX.norm0(sim.fields.Ex, Int32(0), Int32(0))
+            if !isfinite(ex_max) || ex_max > 1.0e4
+                @printf("[hermite] ABORTED at step=%d (t=%.4f Wci^-1): Ex norm0=%.3e\n", sim.step, sim.t * omega_ci, ex_max)
+                break
+            end
             t_di = sim.t * omega_ci
             if t_di >= next_diag_di - 1.0e-12 || sim.t >= t_end_omega - 1.0e-12 || (max_steps > 0 && sim.step == max_steps)
-                _record(time() - t_wall0)
+                ext = _record(time() - t_wall0)
+                if !isfinite(ext.max_ni_norm) || ext.max_ni_norm > 1.0e4 || !isfinite(ext.rms_Epar_shell)
+                    @printf("[hermite] ABORTED at step=%d (t=%.4f Wci^-1): max_ni=%.3e rms_Ep=%.3e\n", sim.step, t_di, ext.max_ni_norm, ext.rms_Epar_shell)
+                    break
+                end
                 while next_diag_di <= t_di + 1.0e-12
                     next_diag_di += diag_every_t
                 end
             end
         end
-        last_ext === nothing && (last_ext = _extract_cell_fields(sim, xr_di, yr_di, R_body_di, R_collar_di, B_imf, E_va_mag, E_sw_mag))
+        last_ext === nothing && (last_ext = _extract_cell_fields(sim, xr_di, yr_di, R_body_di, R_collar_di, B_imf, E_va_mag, E_sw_mag, imf_sign))
         _write_magnetosphere_snapshot_bin(
             snap_path, xr_di, yr_di,
             last_ext.ni_norm, last_ext.ne_norm, last_ext.rhoq_norm, last_ext.epar_norm,
