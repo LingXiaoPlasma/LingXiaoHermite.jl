@@ -327,16 +327,11 @@ function _apply_outflow_sponge!(
         dt_s::Float64,
         x_lo_de::Float64,
         x_hi_de::Float64,
-        y_lo_de::Float64,
-        y_hi_de::Float64,
         dx_de::Float64,
         E_sw_z::Float64,
-        c_in_e::Vector{Float64},
-        c_in_i::Vector{Float64},
     )
     w_sp = 4.0 * dx_de
     x_sp = x_hi_de - w_sp
-    y_sp = y_hi_de - w_sp
     sigma = 0.25
     nn = sim.grid.P^2
 
@@ -348,12 +343,9 @@ function _apply_outflow_sponge!(
         k = first(rz)
         @inbounds for j in ry, i in rx
             x = x_lo_de + (i + 0.5) * dx_de
-            y = y_lo_de + (j + 0.5) * dx_de
-            wx = x > x_sp ? ((x - x_sp) / w_sp)^2 : 0.0
-            wy = abs(y) > y_sp ? ((abs(y) - y_sp) / w_sp)^2 : 0.0
-            w = max(wx, wy)
-            w <= 0.0 && continue
-            d = exp(-sigma * w * dt_s)
+            x > x_sp || continue
+            wx = ((x - x_sp) / w_sp)^2
+            d = exp(-sigma * wx * dt_s)
             for s in 1:nn
                 ex[i, j, k, s] *= d
                 ey[i, j, k, s] *= d
@@ -362,50 +354,29 @@ function _apply_outflow_sponge!(
             end
         end
     end
-
-    for (si, c_ref) in ((1, c_in_e), (2, c_in_i))
-        st = sim.species_states[si]
-        if st isa SparseSpeciesState
-            nh = st.table.n_modes
-            modes = st.table.modes
-            for patch in st.patches
-                C = patch.C
-                pnx, pny = length(patch.rx), length(patch.ry)
-                ix0, jy0 = first(patch.rx) - 1, first(patch.ry) - 1
-                @inbounds for jy in 1:pny, ix in 1:pnx
-                    x = x_lo_de + (ix0 + ix - 0.5) * dx_de
-                    y = y_lo_de + (jy0 + jy - 0.5) * dx_de
-                    wx = x > x_sp ? ((x - x_sp) / w_sp)^2 : 0.0
-                    wy = abs(y) > y_sp ? ((abs(y) - y_sp) / w_sp)^2 : 0.0
-                    w = max(wx, wy)
-                    w <= 0.0 && continue
-                    d = exp(-sigma * w * dt_s)
-                    cell_off = ((ix - 1) + pnx * (jy - 1)) * nn * nh
-                    for s in 1:nn
-                        s_off = cell_off + (s - 1) * nh
-                        for h in 1:nh
-                            n, m, q = modes[h]
-                            if n + m + q >= 2
-                                C[s_off + h] = c_ref[h] + d * (C[s_off + h] - c_ref[h])
-                            end
-                        end
-                    end
-                end
-            end
-        end
-    end
     return nothing
 end
 
 function run_scaled_magnetosphere_hermite()
-    dx_di = parse(Float64, get(ENV, "DX_DI", "0.8"))
-    P_order = parse(Int, get(ENV, "P_ORDER", "1"))
-    H_order = parse(Int, get(ENV, "H_ORDER", "4"))
+    dx_di = parse(Float64, get(ENV, "DX_DI", "1.0"))
+    P_order = parse(Int, get(ENV, "P_ORDER", "2"))
+    h_override = strip(get(ENV, "H_ORDER", ""))
+    H_order_e = parse(Int, get(ENV, "H_ORDER_E", isempty(h_override) ? "4" : h_override))
+    H_order_i = parse(Int, get(ENV, "H_ORDER_I", isempty(h_override) ? "6" : h_override))
     imf_sign = parse(Float64, get(ENV, "IMF_SIGN", "-1.0"))
     va_over_c = parse(Float64, get(ENV, "VA_OVER_C", "0.06"))
     cfl = parse(Float64, get(ENV, "CFL", "0.20"))
     stepper = Symbol(strip(get(ENV, "STEPPER", "imex_ars222")))
-    hyper_nu = parse(Float64, get(ENV, "HYPER_NU", "2.0"))
+    hyper_nu = parse(Float64, get(ENV, "HYPER_NU", "4.0"))
+    u_shift_e = parse(Float64, get(ENV, "U_SHIFT_E", "0.10"))
+    u_shift_i = parse(Float64, get(ENV, "U_SHIFT_I", "0.12"))
+    alpha_i_val = parse(Float64, get(ENV, "ALPHA_I", "0.18"))
+    alpha_e_val = parse(Float64, get(ENV, "ALPHA_E", "0.44"))
+    glm_ch = parse(Float64, get(ENV, "GLM_CH", "0.20"))
+    glm_ce = parse(Float64, get(ENV, "GLM_CE", "0.20"))
+    filter_strength = parse(Float64, get(ENV, "FILTER_STRENGTH", "0.01"))
+    filter_strength_fields = parse(Float64, get(ENV, "FILTER_STRENGTH_FIELDS", "0.005"))
+    n_floor = parse(Float64, get(ENV, "N_FLOOR", "0.05"))
     t_end_di = parse(Float64, get(ENV, "T_END_DI", "11.52"))
     diag_every_t = parse(Float64, get(ENV, "DIAG_EVERY_T", "0.2"))
     max_steps = parse(Int, get(ENV, "MAX_STEPS", "0"))
@@ -448,32 +419,43 @@ function run_scaled_magnetosphere_hermite()
     vth_i = sqrt(0.5 * beta_i) * va_over_c
     vth_e = sqrt(0.5 * beta_e * (m_i / m_e)) * va_over_c
 
-    # Centered (u = 0) Hermite bases with post-shock margin so v_T_sheath < alpha
-    α_e = max(sqrt(2.0) * vth_e, 0.75)
-    α_i = max(sqrt(2.0) * vth_i, 0.35)
-    mode_set = TotalDegreeModes(H_order)
+    # Mixed-order isotropic shifted Hermite bases:
+    # - Electrons (N_H = 4, u_shift_e = 0.10 c, alpha_e = 0.44 c): subluminal streaming
+    #   (|lambda_e| < c, keeping dt = 0.167) and wide L^2 envelope for shocked electrons.
+    # - Ions (N_H = 6, u_shift_i = 0.12 c, alpha_i = 0.18 c): higher velocity resolution
+    #   for cold supersonic solar-wind inflow and heated magnetosheath ions.
+    # Both use LocalMaxwellianCollisions to preserve shifted/heated Maxwellians and n, V, P.
+    α_e = max(sqrt(2.0) * vth_e, alpha_e_val)
+    α_i = max(sqrt(2.0) * vth_i, alpha_i_val)
+    mode_set_e = TotalDegreeModes(H_order_e)
+    mode_set_i = TotalDegreeModes(H_order_i)
+    coll_lm = LocalMaxwellianCollisions(hyper_nu; power = 2, min_mode = 3)
     sp_e = HermiteSpecies(
-        :e; q = -1.0, m = m_e, mode_set = mode_set,
-        alpha = (α_e, α_e, α_e), collisions = HyperCollisions(hyper_nu, 4),
+        :e; q = -1.0, m = m_e, mode_set = mode_set_e,
+        u = (u_shift_e, 0.0, 0.0),
+        alpha = (α_e, α_e, α_e), collisions = coll_lm,
     )
     sp_i = HermiteSpecies(
-        :i; q = 1.0, m = m_i, mode_set = mode_set,
-        alpha = (α_i, α_i, α_i), collisions = HyperCollisions(hyper_nu, 4),
+        :i; q = 1.0, m = m_i, mode_set = mode_set_i,
+        u = (u_shift_i, 0.0, 0.0),
+        alpha = (α_i, α_i, α_i), collisions = coll_lm,
     )
 
-    c_in_e = _build_inflow_hermite_vector(sp_e, 1.0, u_sw, 0.0, 0.0, vth_e, vth_e, vth_e; max_deg = 2)
-    c_in_i = _build_inflow_hermite_vector(sp_i, 1.0, u_sw, 0.0, 0.0, vth_i, vth_i, vth_i; max_deg = 2)
+    c_in_e = _build_inflow_hermite_vector(sp_e, 1.0, u_sw, 0.0, 0.0, vth_e, vth_e, vth_e)
+    c_in_i = _build_inflow_hermite_vector(sp_i, 1.0, u_sw, 0.0, 0.0, vth_i, vth_i, vth_i)
 
     bc_cfg = BoundaryConfig{2}(
         ;
         x_lo = FaceBoundary(:inflow; E_ext = E_sw_vec, B_ext = B_imf_vec, shield_B0 = true, C_in = [c_in_e, c_in_i]),
         x_hi = FaceBoundary(:outflow),
-        y_lo = FaceBoundary(:outflow),
-        y_hi = FaceBoundary(:outflow),
+        y_lo = FaceBoundary(:absorbing; E_ext = E_sw_vec, B_ext = B_imf_vec, shield_B0 = true),
+        y_hi = FaceBoundary(:absorbing; E_ext = E_sw_vec, B_ext = B_imf_vec, shield_B0 = true),
     )
 
     n_reservoir = 0.35
     tau_collar_omega = 0.25 / omega_ci
+    c_collar_e = _build_inflow_hermite_vector(sp_e, n_reservoir, 0.0, 0.0, 0.0, sqrt(0.5) * vth_e, sqrt(0.5) * vth_e, sqrt(0.5) * vth_e)
+    c_collar_i = _build_inflow_hermite_vector(sp_i, n_reservoir, 0.0, 0.0, 0.0, sqrt(0.5) * vth_i, sqrt(0.5) * vth_i, sqrt(0.5) * vth_i)
     body = BodyConfig(
         ;
         center = (0.0, 0.0, 0.0),
@@ -482,7 +464,11 @@ function run_scaled_magnetosphere_hermite()
         tau_core = 1.0e-12,
         tau_collar_species = [tau_collar_omega, tau_collar_omega],
         c0_collar = [n_reservoir / α_e^3, n_reservoir / α_i^3],
+        C_collar = [c_collar_e, c_collar_i],
         sigma_par_collar = 1.0,
+        filter_strength = P_order >= 2 ? filter_strength : 0.0,
+        filter_strength_fields = P_order >= 2 ? filter_strength_fields : 0.0,
+        n_floor = n_floor,
     )
 
     grid = HermiteGrid{2}(
@@ -499,9 +485,9 @@ function run_scaled_magnetosphere_hermite()
         bc_type = :outflow,
         bc_config = bc_cfg,
         body = body,
-        glm_ch = 1.0,
+        glm_ch = glm_ch,
         glm_cr = 0.18,
-        glm_ce = 1.0,
+        glm_ce = glm_ce,
         glm_ce_cr = 0.18,
     )
 
@@ -540,8 +526,9 @@ function run_scaled_magnetosphere_hermite()
     println(io_csv, "step,t,dt,max_ni_norm,rms_Epar_shell,max_Epar_shell,x_bs,x_mp,rms_rhoq_shell,E_tot,divB_l2,wall_s")
 
     @printf(
-        "=== Hermite 2D Magnetosphere: %dx%d (dx=%.2f d_i = %.2f d_e), P=%d, N_H=%d (modes=%d), dt0=%.4f wpe^-1 (%.5f Wci^-1) ===\n",
-        nx, ny, dx_di, dx_di * di_over_de, P_order, H_order, sp_e.mode_table.n_modes,
+        "=== Hermite 2D Magnetosphere: %dx%d (dx=%.2f d_i = %.2f d_e), P=%d, N_He=%d (modes=%d), N_Hi=%d (modes=%d), dt0=%.4f wpe^-1 (%.5f Wci^-1) ===\n",
+        nx, ny, dx_di, dx_di * di_over_de, P_order,
+        H_order_e, sp_e.mode_table.n_modes, H_order_i, sp_i.mode_table.n_modes,
         sim.dt, sim.dt * omega_ci,
     )
     flush(stdout)
@@ -578,7 +565,7 @@ function run_scaled_magnetosphere_hermite()
             end
             dt_step = min(compute_cfl_dt(sim; include_plasma_stiffness = false), 0.35, t_end_omega - sim.t)
             step!(sim; dt = dt_step)
-            _apply_outflow_sponge!(sim, dt_step, x_lo_de, x_hi_de, y_lo_de, y_hi_de, dx_di * di_over_de, E_sw_vec[3], c_in_e, c_in_i)
+            _apply_outflow_sponge!(sim, dt_step, x_lo_de, x_hi_de, dx_di * di_over_de, E_sw_vec[3])
             ex_max = AMReX.norm0(sim.fields.Ex, Int32(0), Int32(0))
             if !isfinite(ex_max) || ex_max > 1.0e4
                 @printf("[hermite] ABORTED at step=%d (t=%.4f Wci^-1): Ex norm0=%.3e\n", sim.step, sim.t * omega_ci, ex_max)

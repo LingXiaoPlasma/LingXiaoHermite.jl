@@ -2237,3 +2237,273 @@ function _solve_vlasov_local_implicit!(
     end
     return nothing
 end
+
+# ------------------------------------------------------------------------------
+# Local-Maxwellian-Preserving Exponential Relaxation Collision Operator
+# ------------------------------------------------------------------------------
+
+@inline function _fill_local_maxwellian_1d!(
+        cx::Vector{Float64}, cy::Vector{Float64}, cz::Vector{Float64},
+        Mx::Int, My::Int, Mz::Int,
+        c000::Float64,
+        c100::Float64, c010::Float64, c001::Float64,
+        c200::Float64, c020::Float64, c002::Float64,
+        ux::Float64, uy::Float64, uz::Float64,
+        αx::Float64, αy::Float64, αz::Float64,
+        t_floor::Float64, r2_max::Float64, delta_max::Float64,
+    )::Float64
+    inv_sqrt2 = inv(sqrt(2.0))
+    dens = αx * αy * αz * c000
+    if !isfinite(dens) || dens <= 1.0e-12
+        return 0.0
+    end
+    inv_c0 = 1.0 / c000
+    c1x = c100 * inv_c0
+    c1y = c010 * inv_c0
+    c1z = c001 * inv_c0
+    c2x = c200 * inv_c0
+    c2y = c020 * inv_c0
+    c2z = c002 * inv_c0
+
+    vx = ux + αx * inv_sqrt2 * c1x
+    vy = uy + αy * inv_sqrt2 * c1y
+    vz = uz + αz * inv_sqrt2 * c1z
+
+    # Exact cancellation of bulk shift u when subtracting <v_d^2> - V_d^2
+    tx = max(t_floor, αx * αx * (0.5 + inv_sqrt2 * c2x - 0.5 * c1x * c1x))
+    ty = max(t_floor, αy * αy * (0.5 + inv_sqrt2 * c2y - 0.5 * c1y * c1y))
+    tz = max(t_floor, αz * αz * (0.5 + inv_sqrt2 * c2z - 0.5 * c1z * c1z))
+
+    # Keep only the high-mode target (deg >= min_mode) inside the AW-Hermite L^2 envelope
+    vx_t = clamp(vx, ux - delta_max * αx, ux + delta_max * αx)
+    vy_t = clamp(vy, uy - delta_max * αy, uy + delta_max * αy)
+    vz_t = clamp(vz, uz - delta_max * αz, uz + delta_max * αz)
+    one_plus_r2 = 0.5 * (1.0 + r2_max)
+    tx_t = clamp(tx, t_floor, max(t_floor, one_plus_r2 * αx * αx))
+    ty_t = clamp(ty, t_floor, max(t_floor, one_plus_r2 * αy * αy))
+    tz_t = clamp(tz, t_floor, max(t_floor, one_plus_r2 * αz * αz))
+
+    fill_maxwellian_1d_coeffs!(cx, Mx, vx_t, sqrt(tx_t), ux, αx)
+    fill_maxwellian_1d_coeffs!(cy, My, vy_t, sqrt(ty_t), uy, αy)
+    fill_maxwellian_1d_coeffs!(cz, Mz, vz_t, sqrt(tz_t), uz, αz)
+    return dens
+end
+
+function _apply_local_maxwellian_patch!(
+        C::Array{FT, 5},
+        cs_a,
+        rx::UnitRange{Int}, ry::UnitRange{Int}, rz::UnitRange{Int},
+        nn::Int,
+        tbl::SparseModeTable,
+        dfacs::Vector{Float64},
+        ux::Float64, uy::Float64, uz::Float64,
+        αx::Float64, αy::Float64, αz::Float64,
+        t_floor::Float64, r2_max::Float64, delta_max::Float64,
+        cxs::Vector{Vector{Float64}},
+        cys::Vector{Vector{Float64}},
+        czs::Vector{Vector{Float64}},
+    ) where {FT <: AbstractFloat}
+    nx, ny, nz = length(rx), length(ry), length(rz)
+    n_cells = nx * ny * nz
+    Mx, My, Mz = tbl.M
+    nh = tbl.n_modes
+    modes = tbl.modes
+    i000, i100, i010, i001 = tbl.idx_000, tbl.idx_100, tbl.idx_010, tbl.idx_001
+    i200, i020, i002 = tbl.idx_200, tbl.idx_020, tbl.idx_002
+    i000 > 0 || return nothing
+    rx0, ry0, rz0 = first(rx), first(ry), first(rz)
+
+    @_cpu_batch for cell_id in 1:n_cells
+        rem1 = cell_id - 1
+        ix = rem1 % nx + 1
+        rem2 = rem1 ÷ nx
+        jy = rem2 % ny + 1
+        kz = rem2 ÷ ny + 1
+        if cs_a !== nothing
+            @inbounds st_val = cs_a[rx0 + ix - 1, ry0 + jy - 1, rz0 + kz - 1, 1]
+            (!Bit.is_kinetic_active(st_val) && !Bit.is_kinetic_buffer(st_val)) && continue
+        end
+        tid = Threads.threadid()
+        cx = cxs[tid]; cy = cys[tid]; cz = czs[tid]
+        cell_off = (cell_id - 1) * nn * nh
+        @inbounds for s in 1:nn
+            s_off = cell_off + (s - 1) * nh
+            c000 = Float64(C[s_off + i000])
+            c100 = i100 > 0 ? Float64(C[s_off + i100]) : 0.0
+            c010 = i010 > 0 ? Float64(C[s_off + i010]) : 0.0
+            c001 = i001 > 0 ? Float64(C[s_off + i001]) : 0.0
+            c200 = i200 > 0 ? Float64(C[s_off + i200]) : 0.0
+            c020 = i020 > 0 ? Float64(C[s_off + i020]) : 0.0
+            c002 = i002 > 0 ? Float64(C[s_off + i002]) : 0.0
+            dens = _fill_local_maxwellian_1d!(
+                cx, cy, cz, Mx, My, Mz,
+                c000, c100, c010, c001, c200, c020, c002,
+                ux, uy, uz, αx, αy, αz, t_floor, r2_max, delta_max,
+            )
+            dens == 0.0 && continue
+            for h in 1:nh
+                d = dfacs[h]
+                d == 1.0 && continue
+                n, m, p = modes[h]
+                cm = dens * cx[n + 1] * cy[m + 1] * cz[p + 1]
+                C[s_off + h] = FT(cm + d * (Float64(C[s_off + h]) - cm))
+            end
+        end
+    end
+    return nothing
+end
+
+function _apply_local_maxwellian_patch!(
+        C::Array{FT, 7},
+        cs_a,
+        rx::UnitRange{Int}, ry::UnitRange{Int}, rz::UnitRange{Int},
+        nn::Int,
+        Mx::Int, My::Int, Mz::Int,
+        dfacs::Vector{Float64},
+        ux::Float64, uy::Float64, uz::Float64,
+        αx::Float64, αy::Float64, αz::Float64,
+        t_floor::Float64, r2_max::Float64, delta_max::Float64,
+        cxs::Vector{Vector{Float64}},
+        cys::Vector{Vector{Float64}},
+        czs::Vector{Vector{Float64}},
+    ) where {FT <: AbstractFloat}
+    nx, ny, nz = length(rx), length(ry), length(rz)
+    n_cells = nx * ny * nz
+    MxMy = Mx * My
+    nh = MxMy * Mz
+    rx0, ry0, rz0 = first(rx), first(ry), first(rz)
+
+    @_cpu_batch for cell_id in 1:n_cells
+        rem1 = cell_id - 1
+        ix = rem1 % nx + 1
+        rem2 = rem1 ÷ nx
+        jy = rem2 % ny + 1
+        kz = rem2 ÷ ny + 1
+        if cs_a !== nothing
+            @inbounds st_val = cs_a[rx0 + ix - 1, ry0 + jy - 1, rz0 + kz - 1, 1]
+            (!Bit.is_kinetic_active(st_val) && !Bit.is_kinetic_buffer(st_val)) && continue
+        end
+        tid = Threads.threadid()
+        cx = cxs[tid]; cy = cys[tid]; cz = czs[tid]
+        cell_off = (cell_id - 1) * nn * nh
+        @inbounds for s in 1:nn
+            s_off = cell_off + (s - 1) * nh
+            c000 = Float64(C[s_off + 1])
+            c100 = Mx >= 2 ? Float64(C[s_off + 2]) : 0.0
+            c010 = My >= 2 ? Float64(C[s_off + 1 + Mx]) : 0.0
+            c001 = Mz >= 2 ? Float64(C[s_off + 1 + MxMy]) : 0.0
+            c200 = Mx >= 3 ? Float64(C[s_off + 3]) : 0.0
+            c020 = My >= 3 ? Float64(C[s_off + 1 + 2 * Mx]) : 0.0
+            c002 = Mz >= 3 ? Float64(C[s_off + 1 + 2 * MxMy]) : 0.0
+            dens = _fill_local_maxwellian_1d!(
+                cx, cy, cz, Mx, My, Mz,
+                c000, c100, c010, c001, c200, c020, c002,
+                ux, uy, uz, αx, αy, αz, t_floor, r2_max, delta_max,
+            )
+            dens == 0.0 && continue
+            idx = 0
+            for p in 1:Mz, m in 1:My
+                d_cp_cm = dens * cz[p] * cy[m]
+                for n in 1:Mx
+                    idx += 1
+                    d = dfacs[idx]
+                    d == 1.0 && continue
+                    cm = d_cp_cm * cx[n]
+                    C[s_off + idx] = FT(cm + d * (Float64(C[s_off + idx]) - cm))
+                end
+            end
+        end
+    end
+    return nothing
+end
+
+"""
+    apply_local_maxwellian_collisions!(state::AbstractSpeciesState, dt::Real; active_mask = nothing)
+
+Apply exact exponential relaxation toward the local shifted anisotropic Maxwellian
+for species configured with [`LocalMaxwellianCollisions`](@ref). Modes of total
+degree `< min_mode` (including density, bulk velocity, and pressure tensor when
+`min_mode >= 3`) are strictly preserved.
+"""
+function apply_local_maxwellian_collisions!(
+        state::AbstractSpeciesState{ND, FT},
+        dt::Real;
+        active_mask::Union{Nothing, AMReX.JliMultiFab} = nothing,
+    ) where {ND, FT <: AbstractFloat}
+    sp = state.species
+    model = sp.collisions
+    model isa LocalMaxwellianCollisions || return nothing
+    dt_f = Float64(dt)
+    (dt_f <= 0.0 || model.nu == 0.0) && return nothing
+
+    Mx, My, Mz = sp.M
+    ux, uy, uz = Float64(sp.u[1]), Float64(sp.u[2]), Float64(sp.u[3])
+    αx, αy, αz = Float64(sp.alpha[1]), Float64(sp.alpha[2]), Float64(sp.alpha[3])
+    nmax = max(1, maximum(sp.Nv))
+    inv_nmax = 1.0 / Float64(nmax)
+    nu = model.nu
+    pw = model.power
+    mmin = model.min_mode
+    t_floor = model.t_floor
+    r2_max = model.r2_max
+    delta_max = model.delta_max
+
+    if state isa SparseSpeciesState
+        tbl = state.table
+        nh = tbl.n_modes
+        dfacs = Vector{Float64}(undef, nh)
+        @inbounds for h in 1:nh
+            n, m, p = tbl.modes[h]
+            deg = n + m + p
+            dfacs[h] = deg >= mmin ? exp(-nu * (Float64(deg) * inv_nmax)^pw * dt_f) : 1.0
+        end
+    else
+        nh = Mx * My * Mz
+        dfacs = Vector{Float64}(undef, nh)
+        idx = 0
+        @inbounds for p in 0:(Mz - 1), m in 0:(My - 1), n in 0:(Mx - 1)
+            idx += 1
+            deg = n + m + p
+            dfacs[idx] = deg >= mmin ? exp(-nu * (Float64(deg) * inv_nmax)^pw * dt_f) : 1.0
+        end
+    end
+    all(==(1.0), dfacs) && return nothing
+
+    nt = Threads.maxthreadid()
+    cxs = [Vector{Float64}(undef, Mx) for _ in 1:nt]
+    cys = [Vector{Float64}(undef, My) for _ in 1:nt]
+    czs = [Vector{Float64}(undef, Mz) for _ in 1:nt]
+
+    if active_mask !== nothing
+        AMReX.each_fab(active_mask) do mfi, _, cs_a
+            gidx = Int(AMReX.grid_index(mfi))
+            patch = state.patches[state.patch_map[gidx]]
+            if state isa SparseSpeciesState
+                _apply_local_maxwellian_patch!(
+                    patch.C, cs_a, patch.rx, patch.ry, patch.rz, patch.n_nodes,
+                    state.table, dfacs, ux, uy, uz, αx, αy, αz, t_floor, r2_max, delta_max, cxs, cys, czs,
+                )
+            else
+                _apply_local_maxwellian_patch!(
+                    patch.C, cs_a, patch.rx, patch.ry, patch.rz, patch.n_nodes,
+                    Mx, My, Mz, dfacs, ux, uy, uz, αx, αy, αz, t_floor, r2_max, delta_max, cxs, cys, czs,
+                )
+            end
+        end
+    else
+        for patch in state.patches
+            if state isa SparseSpeciesState
+                _apply_local_maxwellian_patch!(
+                    patch.C, nothing, patch.rx, patch.ry, patch.rz, patch.n_nodes,
+                    state.table, dfacs, ux, uy, uz, αx, αy, αz, t_floor, r2_max, delta_max, cxs, cys, czs,
+                )
+            else
+                _apply_local_maxwellian_patch!(
+                    patch.C, nothing, patch.rx, patch.ry, patch.rz, patch.n_nodes,
+                    Mx, My, Mz, dfacs, ux, uy, uz, αx, αy, αz, t_floor, r2_max, delta_max, cxs, cys, czs,
+                )
+            end
+        end
+    end
+    return nothing
+end

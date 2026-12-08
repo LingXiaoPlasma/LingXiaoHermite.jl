@@ -49,6 +49,53 @@ struct HyperCollisions <: AbstractCollisionModel
 end
 
 """
+    LocalMaxwellianCollisions(nu::Real; power::Int = 2, min_mode::Int = 3,
+                              t_floor::Real = 1.0e-8, r2_max::Real = 0.85,
+                              delta_max::Real = 1.5)
+
+Local-Maxwellian-preserving Hermite relaxation operator:
+
+    dC_{n,m,p}/dt = -ν * (deg / N_max)^power * (C_{n,m,p} - C_{n,m,p}^{Maxw}(n, V_t, T_t))
+
+for modes with total degree `deg = n + m + p >= min_mode`, where `C^{Maxw}` is the
+AW Hermite expansion of the local shifted anisotropic Maxwellian having the same
+density `n`, bulk velocity `V`, and directional temperatures `(T_x, T_y, T_z)` at
+that GLL node (clamped to the AW-Hermite L^2-convergence envelope `|δ| <= delta_max`
+and `r^2 = 2 v_T^2 / α^2 - 1 <= r2_max` when generating high modes `deg >= min_mode`).
+Applied analytically via Strang exponential splitting in `step!`, leaving shifted/cold/hot
+Maxwellians within the envelope exact and strictly conserving all moments of degree
+`< min_mode` (mass, momentum, and pressure tensor for `min_mode >= 3`).
+"""
+struct LocalMaxwellianCollisions <: AbstractCollisionModel
+    nu::Float64
+    power::Int
+    min_mode::Int
+    t_floor::Float64
+    r2_max::Float64
+    delta_max::Float64
+    function LocalMaxwellianCollisions(
+            nu::Real;
+            power::Int = 2,
+            min_mode::Int = 3,
+            t_floor::Real = 1.0e-8,
+            r2_max::Real = 0.85,
+            delta_max::Real = 1.5,
+        )
+        nu_f = Float64(nu)
+        tf_f = Float64(t_floor)
+        r2_f = Float64(r2_max)
+        dm_f = Float64(delta_max)
+        (isfinite(nu_f) && nu_f >= 0.0) || throw(ArgumentError("nu must be finite and >= 0, got $nu"))
+        power >= 0 || throw(ArgumentError("power must be >= 0, got $power"))
+        min_mode >= 0 || throw(ArgumentError("min_mode must be >= 0, got $min_mode"))
+        (isfinite(tf_f) && tf_f > 0.0) || throw(ArgumentError("t_floor must be finite and > 0, got $t_floor"))
+        (isfinite(r2_f) && r2_f > -1.0) || throw(ArgumentError("r2_max must be finite and > -1, got $r2_max"))
+        (isfinite(dm_f) && dm_f > 0.0) || throw(ArgumentError("delta_max must be finite and > 0, got $delta_max"))
+        return new(nu_f, power, min_mode, tf_f, r2_f, dm_f)
+    end
+end
+
+"""
     build_streaming_matrices(Nv::Int, u::FT, alpha::FT) -> (A_pos, A_neg, lambda_max)
 
 Build the `(Nv+1) × (Nv+1)` real symmetric tridiagonal AW Hermite streaming
@@ -138,6 +185,9 @@ function build_collision_rates(
             rz = (Nv[3] > 0 && p >= mmin) ? (p / Nv[3])^h : 0.0
             rates[n + 1, m + 1, p + 1] = FT(νH * (rx + ry + rz))
         end
+    elseif model isa LocalMaxwellianCollisions
+        # Applied analytically via exponential relaxation in apply_local_maxwellian_collisions!
+        return rates
     else
         throw(ArgumentError("Unsupported collision model $(typeof(model))"))
     end

@@ -208,6 +208,24 @@ end
 
 Advance `sim` by a single time step using `sim.stepper`.
 """
+function apply_local_maxwellian_collisions!(
+        sim::HermiteSimulation,
+        dt::Real;
+        active_mask::Union{Nothing, AMReX.JliMultiFab} = nothing,
+    )
+    has_lm = any(st -> st.species.collisions isa LocalMaxwellianCollisions, sim.species_states)
+    has_lm || return nothing
+    if sim.grid.is_gpu
+        throw(ErrorException("LocalMaxwellianCollisions is currently implemented for CPU execution"))
+    end
+    dt_f = Float64(dt)
+    for st in sim.species_states
+        apply_local_maxwellian_collisions!(st, dt_f; active_mask = active_mask)
+    end
+    sim.rk_cache.fsal_valid[] = false
+    return nothing
+end
+
 function _step_impl!(
         sim::HermiteSimulation,
         dt::Union{Nothing, Real},
@@ -217,6 +235,10 @@ function _step_impl!(
         active_mask::Union{Nothing, AMReX.JliMultiFab},
     )::Float64
     dt_use = dt === nothing ? (sim.dt > 0.0 ? sim.dt : compute_cfl_dt(sim)) : Float64(dt)
+    has_lm = any(st -> st.species.collisions isa LocalMaxwellianCollisions, sim.species_states)
+    if has_lm
+        apply_local_maxwellian_collisions!(sim, 0.5 * dt_use; active_mask = active_mask)
+    end
     if sim.stepper === :ssprk3
         dt_next = ssprk3_step!(sim, dt_use; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb, active_mask = active_mask)
     elseif sim.stepper === :bs32
@@ -231,6 +253,9 @@ function _step_impl!(
         dt_next = strang_imex_step!(sim, dt_use; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb, active_mask = active_mask)
     else
         throw(ArgumentError("Unsupported stepper :$(sim.stepper)"))
+    end
+    if has_lm
+        apply_local_maxwellian_collisions!(sim, 0.5 * dt_use; active_mask = active_mask)
     end
     if sim.body !== nothing
         apply_body_post_step!(sim, sim.body, dt_use)

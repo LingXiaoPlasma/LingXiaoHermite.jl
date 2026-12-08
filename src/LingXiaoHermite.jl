@@ -25,7 +25,7 @@ using LingXiaoIO: LingXiaoIO
 using MuladdMacro: @muladd
 using PrecompileTools: @compile_workload, @setup_workload
 using Printf: @printf, @sprintf
-using StaticArrays: MMatrix, SMatrix, SVector
+using StaticArrays: MMatrix, MVector, SMatrix, SVector
 using TimerOutputs: TimerOutput, @timeit, print_timer, reset_timer!
 using WriteVTK: WriteVTK
 
@@ -48,6 +48,7 @@ export GLLBasis, GLLMortar, gll_basis, gll_mortar, node_index_1d, node_index_2d,
 export AbstractModeIndexSet, TensorProductModes, TotalDegreeModes, HyperbolicCrossModes,
     SparseModeTable, build_mode_table, build_fiber_streaming_matrices
 export AbstractCollisionModel, NoCollisions, KoshkarovCubicCollisions, HyperCollisions,
+    LocalMaxwellianCollisions, apply_local_maxwellian_collisions!,
     HermiteSpecies, n_hermite, maxwellian_hermite_coeff, fill_maxwellian_1d_coeffs!,
     evaluate_vdf, build_streaming_matrices, build_collision_rates,
     hermite_basis_transform_matrix, update_species_basis!
