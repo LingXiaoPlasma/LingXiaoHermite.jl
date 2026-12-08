@@ -23,37 +23,13 @@
 #       LingXiaoHermite.jl/examples/scaled_magnetosphere_hermite.jl
 
 using AMReX
+using LingXiaoBase: ScaledMagnetosphere2DSpec, magnetosphere_sw_taper, shielded_line_dipole_delta_B
 using LingXiaoHermite
 using Printf
 using Statistics
 
 function _shielded_delta_B_2d(x::Real, y::Real, m_dip::Real, B_imf_vec, r1::Real, r2::Real)
-    xf = Float64(x)
-    yf = Float64(y)
-    r = hypot(xf, yf)
-    if r <= r1 || r < 1.0e-12
-        return B_imf_vec
-    end
-    r2_inv = 1.0 / (r * r)
-    r4_inv = r2_inv * r2_inv
-    Az = Float64(m_dip) * xf * r2_inv
-    b0x = -2.0 * Float64(m_dip) * xf * yf * r4_inv
-    b0y = Float64(m_dip) * (xf * xf - yf * yf) * r4_inv
-    if r >= r2
-        w = -1.0
-        dg_dr = 0.0
-    else
-        s = (r - r1) / (r2 - r1)
-        g = 1.0 - s^3 * (10.0 - 15.0 * s + 6.0 * s^2)
-        w = g - 1.0
-        dg_dr = -30.0 * s^2 * (1.0 - s)^2 / (r2 - r1)
-    end
-    coeff = Az * dg_dr / r
-    return (
-        B_imf_vec[1] + w * b0x + coeff * yf,
-        B_imf_vec[2] + w * b0y - coeff * xf,
-        B_imf_vec[3],
-    )
+    return shielded_line_dipole_delta_B(x, y, m_dip, B_imf_vec, r1, r2)
 end
 
 function _build_inflow_hermite_vector(
@@ -390,11 +366,12 @@ function run_scaled_magnetosphere_hermite()
     wpe_wce = 1.0 / (di_over_de * va_over_c) # 10 / 3
     omega_ci = 1.0 / (m_i * wpe_wce) # 0.012 omega_pe
 
-    x_lo_di, x_hi_di = -36.0, 44.0
-    y_lo_di, y_hi_di = -32.0, 32.0
-    R_body_di = 3.2
-    R_collar_di = 5.6
-    R_mp_init_di = 10.0
+    spec0 = ScaledMagnetosphere2DSpec()
+    x_lo_di, x_hi_di = spec0.x_lo_di, spec0.x_hi_di
+    y_lo_di, y_hi_di = -spec0.y_half_di, spec0.y_half_di
+    R_body_di = spec0.R_body_di
+    R_collar_di = spec0.R_collar_di
+    R_mp_init_di = spec0.R_mp_di
 
     nx = round(Int, (x_hi_di - x_lo_di) / dx_di)
     ny = round(Int, (y_hi_di - y_lo_di) / dx_di)
@@ -503,7 +480,7 @@ function run_scaled_magnetosphere_hermite()
     by1_fn(x, y, z) = _shielded_delta_B_2d(x, y, m_dip_de, B_imf_vec, r1_de, r2_de)[2]
 
     tanh_width_de = 1.5 * di_over_de
-    f_tap(x, y) = 0.5 * (1.0 + tanh((hypot(x, y) - R_mp_init_de) / tanh_width_de))
+    f_tap(x, y) = magnetosphere_sw_taper(Float64(x), Float64(y), R_mp_init_de, tanh_width_de)
     n_init_fn(x, y, z) = n_reservoir + (1.0 - n_reservoir) * f_tap(x, y)
     vx_init_fn(x, y, z) = u_sw * f_tap(x, y)
     ez_init_fn(x, y, z) = -vx_init_fn(x, y, z) * (b0y_fn(x, y, z) + by1_fn(x, y, z))
