@@ -2,7 +2,7 @@
 
 ## Installation
 
-`LingXiaoHermite.jl` depends on the local [`AMReX.jl`](https://github.com/henry2004y/AMReX.jl) package (configured via `[sources]` in `Project.toml`). From the workspace root:
+`LingXiaoHermite.jl` depends on [`AMReX.jl`](https://github.com/henry2004y/AMReX.jl) (registered in Julia `General`). From the workspace root:
 
 ```bash
 julia --project=LingXiaoHermite.jl -e 'using Pkg; Pkg.instantiate()'
@@ -16,12 +16,13 @@ Run the full single-rank test suite (basis/Hermite unit tests, 1D/2D/3D conserva
 julia --project=LingXiaoHermite.jl -e 'using Pkg; Pkg.test()'
 ```
 
-Run the 2-rank MPI parity test using the MPICH launcher bundled with `AMReX_jll`:
+Run the 2-rank MPI parity test using the MPI launcher bundled with `jlamrex_jll`:
 
 ```bash
 julia --project=LingXiaoHermite.jl -e '
 using AMReX
-run(`$(AMReX.AMReX_jll.MPICH_jll.mpiexec()) -n 2 $(Base.julia_cmd()) --project=LingXiaoHermite.jl LingXiaoHermite.jl/test/test_mpi_parity.jl`)
+mpi = getfield(AMReX.jlamrex_jll, Symbol(AMReX.jlamrex_jll.MPIPreferences.binary))
+run(`$(mpi.mpiexec()) -n 2 env -u LD_LIBRARY_PATH $(Base.julia_cmd()) --project=LingXiaoHermite.jl LingXiaoHermite.jl/test/test_mpi_parity.jl`)
 '
 ```
 

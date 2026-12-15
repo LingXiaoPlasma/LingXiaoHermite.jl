@@ -10,11 +10,11 @@ See [README.md](./README.md) for the package overview, [docs/src/api.md](./docs/
 - Respect manual user edits to code you wrote; explain concerns and ask before reintroducing modified or deleted code.
 
 # Dependencies and environments
-- Never edit `Manifest.toml` manually. Manage dependencies with `Pkg.add` and `Pkg.rm`; edit [Project.toml](./Project.toml) directly only for `[compat]` (keep `run_hygiene_checks` passing; minimum supported Julia version is `1.11`).
+- Never edit `Manifest.toml` manually. Manage dependencies with `Pkg.add` and `Pkg.rm`; edit [Project.toml](./Project.toml) directly only for `[compat]` (keep `run_hygiene_checks` passing; minimum supported Julia version is `1.13`).
 - [docs/Project.toml](./docs/Project.toml) wires the root package via `[sources]`. Keep test-only packages (`LingXiaoTest`, `Test`, `Printf`) in `[extras]`/`[targets]`.
 
 # Testing and docs
 - Full single-rank test suite (hygiene, basis/Hermite, conservation, convergence, Whistler, and I/O): `julia --project=. -e 'using Pkg; Pkg.test()'`
 - 2-rank MPI parity suite ([test/test_mpi_parity.jl](./test/test_mpi_parity.jl), matching [`.github/workflows/mpi.yml`](./.github/workflows/mpi.yml)):
-  `julia --project=. -e 'using AMReX; run(`$(AMReX.AMReX_jll.MPICH_jll.mpiexec()) -n 2 env -u LD_LIBRARY_PATH $(Base.julia_cmd()) --project=. test/test_mpi_parity.jl`)'`
+  `julia --project=. -e 'using AMReX; mpi = getfield(AMReX.jlamrex_jll, Symbol(AMReX.jlamrex_jll.MPIPreferences.binary)); run(`$(mpi.mpiexec()) -n 2 env -u LD_LIBRARY_PATH $(Base.julia_cmd()) --project=. test/test_mpi_parity.jl`)'`
 - Docs build (`BUILD_VITEPRESS` defaults to `false` in [docs/make.jl](./docs/make.jl)): `julia --project=docs docs/make.jl` (and `julia --project=docs docs/generate_figures.jl` to regenerate figures).

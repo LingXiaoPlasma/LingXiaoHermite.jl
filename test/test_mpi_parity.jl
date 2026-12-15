@@ -2,7 +2,7 @@ using Test
 using AMReX
 using LingXiaoHermite
 
-# 2-rank MPI parity test (launched via AMReX_jll.MPICH_jll.mpiexec() -n 2)
+# 2-rank MPI parity test (launched via AMReX's active jlamrex_jll / MPIPreferences mpiexec -n 2)
 if !AMReX.amrex_initialized()
     AMReX.amrex_init(false)
 end

@@ -1,6 +1,6 @@
 # LingXiaoHermite.jl
 
-Multi-dimensional (**1D3V / 2D3V / 3D3V**) asymmetrically-weighted (AW) **Hermite–Discontinuous Galerkin (DG) Vlasov–Maxwell** solver in Julia, built on top of [`AMReX.jl`](../AMReX.jl).
+Multi-dimensional (**1D3V / 2D3V / 3D3V**) asymmetrically-weighted (AW) **Hermite–Discontinuous Galerkin (DG) Vlasov–Maxwell** solver in Julia, built on top of [`AMReX.jl`](https://github.com/henry2004y/AMReX.jl).
 
 Follows Koshkarov et al. (2020) (*"The multi-dimensional Hermite-discontinuous Galerkin method for the Vlasov-Maxwell equations"*) using a **nodal Gauss-Lobatto-Legendre (GLL)** tensor-product DG spatial discretization (no Fourier/spectral spatial discretization) with Koshkarov cubic artificial collisions and optional Viriato-style hypercollisions (Loureiro et al. 2015).
 
@@ -21,6 +21,7 @@ julia --project=LingXiaoHermite.jl -e 'using Pkg; Pkg.instantiate(); Pkg.test()'
 # 2-rank MPI parity test
 julia --project=LingXiaoHermite.jl -e '
 using AMReX
-run(`$(AMReX.AMReX_jll.MPICH_jll.mpiexec()) -n 2 $(Base.julia_cmd()) --project=LingXiaoHermite.jl LingXiaoHermite.jl/test/test_mpi_parity.jl`)
+mpi = getfield(AMReX.jlamrex_jll, Symbol(AMReX.jlamrex_jll.MPIPreferences.binary))
+run(`$(mpi.mpiexec()) -n 2 env -u LD_LIBRARY_PATH $(Base.julia_cmd()) --project=LingXiaoHermite.jl LingXiaoHermite.jl/test/test_mpi_parity.jl`)
 '
 ```
