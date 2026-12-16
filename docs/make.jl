@@ -12,11 +12,11 @@ try
     makedocs(;
         modules = [LingXiaoHermite],
         authors = "Hongyang Zhou <hyzhou@umich.edu> and contributors",
-        repo = has_git ? Remotes.GitHub("henry2004y", "LingXiaoHermite.jl") : "",
+        repo = has_git ? Remotes.GitHub("LingXiaoPlasma", "LingXiaoHermite.jl") : "",
         remotes = has_git ? nothing : nothing,
         sitename = "LingXiaoHermite.jl",
         format = DocumenterVitepress.MarkdownVitepress(
-            repo = "github.com/henry2004y/LingXiaoHermite.jl",
+            repo = "github.com/LingXiaoPlasma/LingXiaoHermite.jl",
             devbranch = "main",
             devurl = "dev",
             build_vitepress = get(ENV, "BUILD_VITEPRESS", "false") == "true",
@@ -39,7 +39,7 @@ try
     )
 
     DocumenterVitepress.deploydocs(;
-        repo = "github.com/henry2004y/LingXiaoHermite.jl",
+        repo = "github.com/LingXiaoPlasma/LingXiaoHermite.jl",
         target = joinpath(@__DIR__, "build"),
         branch = "gh-pages",
         devbranch = "main",

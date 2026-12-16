@@ -1,6 +1,6 @@
 # Runnable Demos & Koshkarov Benchmarks
 
-`LingXiaoHermite.jl` includes 9 runnable examples under `examples/` — covering all four **Koshkarov et al. (2020)** Sec. 8 Vlasov–Maxwell benchmarks and five plasma physics demos ported directly from [`LingXiaoBoltzX.jl`](https://github.com/henry2004y/LingXiaoBoltzX.jl).
+`LingXiaoHermite.jl` includes 9 runnable examples under `examples/` — covering all four **Koshkarov et al. (2020)** Sec. 8 Vlasov–Maxwell benchmarks and five plasma physics demos ported directly from [`LingXiaoBoltzX.jl`](https://github.com/LingXiaoPlasma/LingXiaoBoltzX.jl).
 
 All ported examples support `HERMITEDG_EXAMPLE_STEPS=N` for fast smoke-mode runs.
 
