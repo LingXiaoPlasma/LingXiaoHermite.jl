@@ -52,7 +52,7 @@ using LingXiaoHermite
         sp_split = HermiteSpecies(
             :e; q = -1.0, m = 1.0, Nv = (3, 3, 3),
             u = (0.05, -0.02, 0.03), alpha = (0.2, 0.25, 0.18),
-            collisions = KoshkarovCubicCollisions(2.5),
+            collisions = CubicCollisions(2.5),
         )
         sim = HermiteSimulation(;
             dim = 2, N_cells = (6, 6), x_bounds = ((0.0, 2π), (0.0, 2π)),
@@ -110,7 +110,7 @@ using LingXiaoHermite
         # 3. Stiff collision stability (nu * dt = 20 >> 1): IMEX-ARS(2,2,2) stays stable & conserves mass/energy
         sp_coll = HermiteSpecies(
             :e; q = -1.0, m = 1.0, Nv = (4, 4, 4),
-            alpha = (0.2, 0.2, 0.2), collisions = KoshkarovCubicCollisions(1000.0),
+            alpha = (0.2, 0.2, 0.2), collisions = CubicCollisions(1000.0),
         )
         sim_coll = HermiteSimulation(;
             dim = 1, N_cells = (12,), x_bounds = ((0.0, 2π),),
@@ -154,7 +154,7 @@ using LingXiaoHermite
         end
 
         # 5. Matrix-free GMRES path (nh > 256: Nv = (6,6,6) => nh = 343) matches high precision
-        sp_big = HermiteSpecies(:e; q = -1.0, m = 1.0, Nv = (6, 6, 6), alpha = (0.2, 0.2, 0.2), collisions = KoshkarovCubicCollisions(5.0))
+        sp_big = HermiteSpecies(:e; q = -1.0, m = 1.0, Nv = (6, 6, 6), alpha = (0.2, 0.2, 0.2), collisions = CubicCollisions(5.0))
         sim_big = HermiteSimulation(;
             dim = 1, N_cells = (4,), x_bounds = ((0.0, 2π),),
             species = [sp_big], P = 2, stepper = :imex_ars222, wpe_wce = 1.0,

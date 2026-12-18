@@ -38,7 +38,7 @@ total_spatial_cells
 ```@docs
 AbstractCollisionModel
 NoCollisions
-KoshkarovCubicCollisions
+CubicCollisions
 HyperCollisions
 HermiteSpecies
 n_hermite

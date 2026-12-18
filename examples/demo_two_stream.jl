@@ -21,7 +21,7 @@ function setup_two_stream(;
         FT::Type = Float64,
     )
     L = 2π / Float64(k)
-    coll = nu > 0 ? KoshkarovCubicCollisions(nu) : NoCollisions()
+    coll = nu > 0 ? CubicCollisions(nu) : NoCollisions()
     # Center the Hermite basis at u = 0 with α_x covering both ±v0 beams and the BGK vortex
     αx = sqrt(2.0) * 0.85
     sp_e = HermiteSpecies(

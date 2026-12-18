@@ -109,7 +109,7 @@ using LingXiaoHermite
     end
 
     @testset "Collision Models Preserve Low Modes (n,m,p <= 2)" begin
-        for model in (KoshkarovCubicCollisions(1.5), HyperCollisions(2.0, 6))
+        for model in (CubicCollisions(1.5), HyperCollisions(2.0, 6))
             rates = build_collision_rates((9, 9, 9), model, Float64)
             for p in 1:3, m in 1:3, n in 1:3
                 @test rates[n, m, p] == 0.0

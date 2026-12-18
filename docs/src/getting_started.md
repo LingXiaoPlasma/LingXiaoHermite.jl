@@ -28,7 +28,7 @@ run(`$(mpi.mpiexec()) -n 2 env -u LD_LIBRARY_PATH $(Base.julia_cmd()) --project=
 
 ## Building a Custom Simulation
 
-1. **Define plasma species** with `HermiteSpecies`, specifying normalized charge `q`, mass `m`, Hermite truncation `Nv = (Nvx, Nvy, Nvz)`, optional shift `u`, thermal scale `alpha`, and artificial collision model (`NoCollisions()`, `KoshkarovCubicCollisions(nu)`, or `HyperCollisions(nu_H, h)`).
+1. **Define plasma species** with `HermiteSpecies`, specifying normalized charge `q`, mass `m`, Hermite truncation `Nv = (Nvx, Nvy, Nvz)`, optional shift `u`, thermal scale `alpha`, and artificial collision model (`NoCollisions()`, `CubicCollisions(nu)`, or `HyperCollisions(nu_H, h)`).
 2. **Construct `HermiteSimulation`** with spatial dimension `dim ∈ {1, 2, 3}`, element counts `N_cells`, domain bounds `x_bounds`, GLL node count `P = N_DG + 1`, frequency ratio `wpe_wce = ωpe / ωce`, Maxwell flux (`:central` or `:upwind`), and RK stepper (`:ssprk3`, `:bs32`, `:rk4`, `:rkf45`).
 3. **Initialize fields and species** with `init_fields!` and `init_maxwellian!`.
 4. **Integrate in time** using `step!` or `run_simulation!` with `SummaryCallback`, `PlotfileCallback`, and `CheckpointCallback`.
@@ -39,9 +39,9 @@ using AMReX, LingXiaoHermite
 AMReX.amrex_init(false)
 try
     sp_e = HermiteSpecies(:e; q = -1.0, m = 1.0, Nv = (5, 5, 5), alpha = (0.2, 0.2, 0.2),
-                          collisions = KoshkarovCubicCollisions(0.5))
+                          collisions = CubicCollisions(0.5))
     sp_i = HermiteSpecies(:i; q =  1.0, m = 25.0, Nv = (5, 5, 5), alpha = (0.04, 0.04, 0.04),
-                          collisions = KoshkarovCubicCollisions(0.5))
+                          collisions = CubicCollisions(0.5))
 
     sim = HermiteSimulation(;
         dim = 2, N_cells = (16, 16), x_bounds = ((0.0, 2π), (0.0, 2π)),

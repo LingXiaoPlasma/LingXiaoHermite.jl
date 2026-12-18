@@ -869,7 +869,7 @@ function init_whistler_1d3v!(;
     vTi = (0.125 / sqrt(mi_me), 0.125 / sqrt(mi_me), 0.125 / sqrt(mi_me))
     αe = ntuple(d -> sqrt(2.0) * vTe[d], Val(3))
     αi = ntuple(d -> sqrt(2.0) * vTi[d], Val(3))
-    coll = nu > 0 ? KoshkarovCubicCollisions(nu) : NoCollisions()
+    coll = nu > 0 ? CubicCollisions(nu) : NoCollisions()
 
     sp_e = HermiteSpecies(:e; q = -1.0, m = 1.0, Nv = Nv, alpha = αe, collisions = coll, FT = FT)
     sp_i = HermiteSpecies(:i; q = 1.0, m = mi_me, Nv = Nv, alpha = αi, collisions = coll, FT = FT)
@@ -950,7 +950,7 @@ function init_tearing_2d3v!(;
     vTe = vTi * sqrt(mi_me_f / 2.0)
     αe = (sqrt(2.0) * vTe, sqrt(2.0) * vTe, sqrt(2.0) * vTe)
     αi = (sqrt(2.0) * vTi, sqrt(2.0) * vTi, sqrt(2.0) * vTi)
-    coll = nu > 0 ? KoshkarovCubicCollisions(nu) : NoCollisions()
+    coll = nu > 0 ? CubicCollisions(nu) : NoCollisions()
 
     sp_e1 = HermiteSpecies(:e1; q = -1.0, m = 1.0, Nv = Nv, u = (0.0, 0.0, Vze1), alpha = αe, collisions = coll, FT = FT)
     sp_e2 = HermiteSpecies(:e2; q = -1.0, m = 1.0, Nv = Nv, u = (0.0, 0.0, Vze2), alpha = αe, collisions = coll, FT = FT)
@@ -1007,7 +1007,7 @@ function init_orszag_tang_2d3v!(;
     δB = 0.2
     αe = (0.25, 0.25, 0.25)
     αi = (0.05, 0.05, 0.05)
-    coll = nu > 0 ? KoshkarovCubicCollisions(nu) : NoCollisions()
+    coll = nu > 0 ? CubicCollisions(nu) : NoCollisions()
 
     sp_e = HermiteSpecies(:e; q = -1.0, m = 1.0, Nv = Nv, alpha = αe, collisions = coll, FT = FT)
     sp_i = HermiteSpecies(:i; q = 1.0, m = mi_me, Nv = Nv, alpha = αi, collisions = coll, FT = FT)

@@ -137,7 +137,7 @@ function _run_phase4b_suite()
         sp_e = HermiteSpecies(
             :e; q = -1.0, m = 1.0, Nv = (4, 4, 4),
             u = (0.04, -0.02, 0.01), alpha = (0.2, 0.25, 0.18),
-            collisions = KoshkarovCubicCollisions(stepper in (:imex_ars222, :strang_imex) ? 50.0 : 0.8),
+            collisions = CubicCollisions(stepper in (:imex_ars222, :strang_imex) ? 50.0 : 0.8),
         )
         sim = HermiteSimulation(;
             dim = 1, N_cells = (16,), x_bounds = ((0.0, 2π),),
@@ -161,7 +161,7 @@ function _run_phase4b_suite()
     end
 
     # Extra Strang schemes (:sdirk2, :backward_euler) + extract_hermite_moments!
-    let sp_e = HermiteSpecies(:e; q = -1.0, m = 1.0, Nv = (4, 4, 4), alpha = (0.2, 0.2, 0.2), collisions = KoshkarovCubicCollisions(25.0))
+    let sp_e = HermiteSpecies(:e; q = -1.0, m = 1.0, Nv = (4, 4, 4), alpha = (0.2, 0.2, 0.2), collisions = CubicCollisions(25.0))
         sim_sd = HermiteSimulation(; dim = 1, N_cells = (12,), x_bounds = ((0.0, 2π),), species = [sp_e], P = 2, max_grid_size = 4, wpe_wce = 1.5, stepper = :strang_imex)
         init_fields!(sim_sd; Bx = 0.8, By = (x, y, z) -> 0.03 * sin(x), Ez = (x, y, z) -> 0.01 * cos(x))
         init_maxwellian!(sim_sd, 1; density = 1.0, Vz = (x, y, z) -> 0.03 * sin(x))
@@ -178,7 +178,7 @@ function _run_phase4b_suite()
     end
 
     # 2. 2D3V Multi-Patch: GLM B + GLM E, active_mask, non-periodic reflect & outflow, reverse_time_state!
-    let sp_2d = HermiteSpecies(:e; q = -1.0, m = 1.0, Nv = (4, 4, 4), alpha = (0.2, 0.2, 0.2), collisions = KoshkarovCubicCollisions(0.5))
+    let sp_2d = HermiteSpecies(:e; q = -1.0, m = 1.0, Nv = (4, 4, 4), alpha = (0.2, 0.2, 0.2), collisions = CubicCollisions(0.5))
         sim2 = HermiteSimulation(;
             dim = 2, N_cells = (8, 8), x_bounds = ((0.0, 2π), (0.0, 2π)),
             species = [sp_2d], P = 2, max_grid_size = 4, wpe_wce = 2.0,
@@ -238,7 +238,7 @@ function _run_phase4b_suite()
     end
 
     # 3. 3D3V Multi-Patch Parity & Conservation
-    let sp_3d = HermiteSpecies(:e; q = -1.0, m = 1.0, Nv = (3, 3, 3), alpha = (0.25, 0.25, 0.25), collisions = KoshkarovCubicCollisions(0.2))
+    let sp_3d = HermiteSpecies(:e; q = -1.0, m = 1.0, Nv = (3, 3, 3), alpha = (0.25, 0.25, 0.25), collisions = CubicCollisions(0.2))
         sim3 = HermiteSimulation(;
             dim = 3, N_cells = (4, 4, 4), x_bounds = ((0.0, 2π), (0.0, 2π), (0.0, 2π)),
             species = [sp_3d], P = 2, max_grid_size = 4, wpe_wce = 2.0, stepper = :ssprk3,
@@ -260,7 +260,7 @@ function _run_phase4b_suite()
         sp_s = HermiteSpecies(
             :e; q = -1.0, m = 1.0, mode_set = mset,
             u = (0.0, 0.0, 0.0), alpha = (0.25, 0.25, 0.25),
-            collisions = KoshkarovCubicCollisions(stp === :imex_ars222 ? 80.0 : 0.5),
+            collisions = CubicCollisions(stp === :imex_ars222 ? 80.0 : 0.5),
         )
         nc = nd == 1 ? (12,) : (8, 8)
         xb = nd == 1 ? ((0.0, 2π),) : ((0.0, 2π), (0.0, 2π))
@@ -360,7 +360,7 @@ function _run_phase4b_suite()
     let sp_1d_f32 = HermiteSpecies(
             :e; q = -1.0f0, m = 1.0f0, Nv = (4, 4, 4),
             u = (0.04f0, -0.02f0, 0.01f0), alpha = (0.2f0, 0.25f0, 0.18f0),
-            collisions = KoshkarovCubicCollisions(0.8f0),
+            collisions = CubicCollisions(0.8f0),
             FT = Float32,
         )
         sim_1d_f32 = HermiteSimulation(;
@@ -378,7 +378,7 @@ function _run_phase4b_suite()
         sp_imex_f32 = HermiteSpecies(
             :e; q = -1.0f0, m = 1.0f0, Nv = (4, 4, 4),
             u = (0.04f0, -0.02f0, 0.01f0), alpha = (0.2f0, 0.25f0, 0.18f0),
-            collisions = KoshkarovCubicCollisions(25.0f0),
+            collisions = CubicCollisions(25.0f0),
             FT = Float32,
         )
         sim_imex_f32 = HermiteSimulation(;
@@ -395,7 +395,7 @@ function _run_phase4b_suite()
 
         sp_2d_f32 = HermiteSpecies(
             :e; q = -1.0f0, m = 1.0f0, Nv = (4, 4, 4),
-            alpha = (0.2f0, 0.2f0, 0.2f0), collisions = KoshkarovCubicCollisions(0.5f0),
+            alpha = (0.2f0, 0.2f0, 0.2f0), collisions = CubicCollisions(0.5f0),
             FT = Float32,
         )
         sim_2d_f32 = HermiteSimulation(;
@@ -412,7 +412,7 @@ function _run_phase4b_suite()
         sp_2d_sp_f32 = HermiteSpecies(
             :e; q = -1.0f0, m = 1.0f0, mode_set = HyperbolicCrossModes(4),
             u = (0.0f0, 0.0f0, 0.0f0), alpha = (0.25f0, 0.25f0, 0.25f0),
-            collisions = KoshkarovCubicCollisions(0.5f0),
+            collisions = CubicCollisions(0.5f0),
             FT = Float32,
         )
         sim_2d_sp_f32 = HermiteSimulation(;
@@ -428,7 +428,7 @@ function _run_phase4b_suite()
 
         sp_3d_f32 = HermiteSpecies(
             :e; q = -1.0f0, m = 1.0f0, Nv = (3, 3, 3),
-            alpha = (0.25f0, 0.25f0, 0.25f0), collisions = KoshkarovCubicCollisions(0.2f0),
+            alpha = (0.25f0, 0.25f0, 0.25f0), collisions = CubicCollisions(0.2f0),
             FT = Float32,
         )
         sim_3d_f32 = HermiteSimulation(;

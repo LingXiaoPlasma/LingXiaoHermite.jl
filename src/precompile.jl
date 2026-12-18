@@ -10,7 +10,7 @@ function _precompile_dim(::Val{ND}, ::Val{P}) where {ND, P}
     basis = gll_basis(Val(P), FT)
     sp = HermiteSpecies(
         :e; q = -1.0, m = 1.0, Nv = (2, 2, 2), alpha = (0.2, 0.2, 0.2),
-        collisions = KoshkarovCubicCollisions(0.1), FT = FT
+        collisions = CubicCollisions(0.1), FT = FT
     )
     Mx, My, Mz = sp.M
     nn = P^ND

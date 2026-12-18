@@ -25,5 +25,5 @@ Collisionless phase-mixing cascades energy toward high Hermite modes (velocity-s
 | Model | Formula | Conservation |
 |---|---|---|
 | `NoCollisions()` | $0$ | Exact mass, momentum, energy |
-| `KoshkarovCubicCollisions(nu)` | $-\nu \sum_\beta \frac{\zeta(\zeta-1)(\zeta-2)}{N_{v\beta}(N_{v\beta}-1)(N_{v\beta}-2)} C_{n,m,p}^s$ | Exact mass, momentum, energy (vanishes for $\zeta \le 2$) |
+| `CubicCollisions(nu)` | $-\nu \sum_\beta \frac{\zeta(\zeta-1)(\zeta-2)}{N_{v\beta}(N_{v\beta}-1)(N_{v\beta}-2)} C_{n,m,p}^s$ | Exact mass, momentum, energy (vanishes for $\zeta \le 2$) |
 | `HyperCollisions(nu_H, h; min_mode=3)` | $-\nu_H \sum_\beta \mathbf{1}_{\zeta \ge \text{min\_mode}} (\zeta / N_{v\beta})^h C_{n,m,p}^s$ | Exact mass, momentum, energy for `min_mode >= 3` |

@@ -21,7 +21,7 @@ function setup_landau_damping(;
         FT::Type = Float64,
     )
     L = 2π / Float64(k)
-    coll = nu > 0 ? KoshkarovCubicCollisions(nu) : NoCollisions()
+    coll = nu > 0 ? CubicCollisions(nu) : NoCollisions()
     sp_e = HermiteSpecies(
         :e; q = -1.0, m = 1.0,
         Nv = (Int(Nvx), 0, 0),

@@ -15,7 +15,7 @@ try
         # 1D3V multi-patch run distributed across MPI ranks
         sp_e = HermiteSpecies(
             :e; q = -1.0, m = 1.0, Nv = (4, 4, 4), alpha = (0.2, 0.2, 0.2),
-            collisions = KoshkarovCubicCollisions(0.5)
+            collisions = CubicCollisions(0.5)
         )
         sim1 = HermiteSimulation(;
             dim = 1, N_cells = (16,), x_bounds = ((0.0, 2π),),
@@ -64,7 +64,7 @@ try
         # M3E.1: IMEX-ARS(2,2,2), adaptive (u, alpha) basis remapping, and GLM cleaning on 2 MPI ranks
         sp_imex = HermiteSpecies(
             :e; q = -1.0, m = 1.0, Nv = (4, 4, 4), u = (0.0, 0.0, 0.0), alpha = (0.2, 0.2, 0.2),
-            collisions = KoshkarovCubicCollisions(200.0),
+            collisions = CubicCollisions(200.0),
         )
         sim_m3e1 = HermiteSimulation(;
             dim = 2, N_cells = (8, 8), x_bounds = ((0.0, 2π), (0.0, 2π)),
@@ -87,7 +87,7 @@ try
         sp_sparse = HermiteSpecies(
             :e; q = -1.0, m = 1.0, mode_set = TotalDegreeModes(4),
             u = (0.0, 0.0, 0.0), alpha = (0.25, 0.25, 0.25),
-            collisions = KoshkarovCubicCollisions(0.5),
+            collisions = CubicCollisions(0.5),
         )
         sim_sp = HermiteSimulation(;
             dim = 1, N_cells = (8,), x_bounds = ((0.0, 2π),),

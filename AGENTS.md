@@ -3,7 +3,7 @@ See [README.md](./README.md) for the package overview, [docs/src/api.md](./docs/
 # Code, invariants, and commits
 - Format Julia code with [Runic.jl](https://github.com/fredrikekre/Runic.jl) (92-char limit; checked by [`.github/workflows/CI.yml`](./.github/workflows/CI.yml)).
 - Avoid `Any` in function signatures, use an explicit `;` before keyword arguments in calls, and prefer explicit imports (`using Pkg: sym`) in `src/`.
-- Spatial discretization is strictly nodal GLL DG (delegated to `LingXiaoBase`), never Fourier/spectral. Preserve mass, momentum, and energy conservation under `KoshkarovCubicCollisions` / `HyperCollisions` (vanishing for modes ζ ≤ 2) and `:central` Maxwell fluxes ([test/test_conservation.jl](./test/test_conservation.jl)).
+- Spatial discretization is strictly nodal GLL DG (delegated to `LingXiaoBase`), never Fourier/spectral. Preserve mass, momentum, and energy conservation under `CubicCollisions` / `HyperCollisions` (vanishing for modes ζ ≤ 2) and `:central` Maxwell fluxes ([test/test_conservation.jl](./test/test_conservation.jl)).
 - Keep `HermiteSimulation` basis/geometry fields concrete and hot-path Vlasov/Maxwell/RK kernels type-stable and free of `Core.Box` allocations; wrap AMReX sessions cleanly with `AMReX.amrex_init`, `GC.gc()`, and `AMReX.amrex_finalize()`.
 - Document every exported symbol and keep [docs/src/api.md](./docs/src/api.md) and [src/precompile.jl](./src/precompile.jl) in sync with API changes.
 - Commit titles follow `<type>(scope): brief summary` (e.g., `feat:`, `fix:`, `perf:`, `refactor:`, `docs:`); link external issues/PRs as `owner/repo#123`.

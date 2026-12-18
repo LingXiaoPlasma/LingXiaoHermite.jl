@@ -37,7 +37,7 @@ function setup_pcai_demo(;
 
     αi = (sqrt(2.0) * vTi_par, sqrt(2.0) * vTi_perp, sqrt(2.0) * vTi_perp)
     αe = (sqrt(2.0) * vTe, sqrt(2.0) * vTe, sqrt(2.0) * vTe)
-    coll = nu > 0 ? KoshkarovCubicCollisions(nu) : NoCollisions()
+    coll = nu > 0 ? CubicCollisions(nu) : NoCollisions()
 
     sp_e = HermiteSpecies(:e; q = -1.0, m = 1.0, Nv = (Int(Nv[1]), Int(Nv[2]), Int(Nv[3])), alpha = αe, collisions = coll, FT = FT)
     sp_i = HermiteSpecies(:i; q = 1.0, m = Float64(mi_me), Nv = (Int(Nv[1]), Int(Nv[2]), Int(Nv[3])), alpha = αi, collisions = coll, FT = FT)

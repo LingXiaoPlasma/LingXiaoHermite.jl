@@ -7,7 +7,7 @@ Discontinuous Galerkin (DG) spatial discretization for the Vlasov-Maxwell
 equations, built on top of `AMReX.jl`, `LingXiaoBase`, and `LingXiaoIO`.
 
 Follows Koshkarov et al. (2020) (*"The multi-dimensional Hermite-discontinuous
-Galerkin method for the Vlasov-Maxwell equations"*) with Koshkarov cubic
+Galerkin method for the Vlasov-Maxwell equations"*) with cubic
 artificial collisions and optional Viriato-style hypercollisions
 (Loureiro et al. 2015).
 """
@@ -47,7 +47,7 @@ export GLLBasis, GLLMortar, gll_basis, gll_mortar, node_index_1d, node_index_2d,
     spatial_node_weights, cell_node_coord
 export AbstractModeIndexSet, TensorProductModes, TotalDegreeModes, HyperbolicCrossModes,
     SparseModeTable, build_mode_table, build_fiber_streaming_matrices
-export AbstractCollisionModel, NoCollisions, KoshkarovCubicCollisions, HyperCollisions,
+export AbstractCollisionModel, NoCollisions, CubicCollisions, HyperCollisions,
     LocalMaxwellianCollisions, apply_local_maxwellian_collisions!,
     HermiteSpecies, n_hermite, maxwellian_hermite_coeff, fill_maxwellian_1d_coeffs!,
     evaluate_vdf, build_streaming_matrices, build_collision_rates,

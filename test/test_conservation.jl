@@ -5,11 +5,11 @@ using LingXiaoHermite
     @testset "1D3V Particle & Energy Conservation (Central Maxwell + Cubic Collisions)" begin
         sp_e = HermiteSpecies(
             :e; q = -1.0, m = 1.0, Nv = (5, 5, 5), alpha = (0.2, 0.2, 0.2),
-            collisions = KoshkarovCubicCollisions(0.5)
+            collisions = CubicCollisions(0.5)
         )
         sp_i = HermiteSpecies(
             :i; q = 1.0, m = 25.0, Nv = (5, 5, 5), alpha = (0.04, 0.04, 0.04),
-            collisions = KoshkarovCubicCollisions(0.5)
+            collisions = CubicCollisions(0.5)
         )
         sim = HermiteSimulation(;
             dim = 1, N_cells = (16,), x_bounds = ((0.0, 2π),),

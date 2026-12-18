@@ -11,7 +11,7 @@ abstract type AbstractCollisionModel end
 struct NoCollisions <: AbstractCollisionModel end
 
 """
-    KoshkarovCubicCollisions(nu::Real)
+    CubicCollisions(nu::Real)
 
 Artificial cubic collisional operator (Koshkarov et al. 2020, Eq. 87):
 
@@ -22,9 +22,9 @@ Artificial cubic collisional operator (Koshkarov et al. 2020, Eq. 87):
 Vanishes identically for `n, m, p <= 2`, strictly preserving species mass,
 momentum, and kinetic energy.
 """
-struct KoshkarovCubicCollisions <: AbstractCollisionModel
+struct CubicCollisions <: AbstractCollisionModel
     nu::Float64
-    KoshkarovCubicCollisions(nu::Real) = new(Float64(nu))
+    CubicCollisions(nu::Real) = new(Float64(nu))
 end
 
 """
@@ -162,7 +162,7 @@ function build_collision_rates(
     rates = zeros(FT, Mx, My, Mz)
     if model isa NoCollisions
         return rates
-    elseif model isa KoshkarovCubicCollisions
+    elseif model isa CubicCollisions
         ν = model.nu
         ν == 0.0 && return rates
         dx_den = Nv[1] >= 3 ? Float64(Nv[1] * (Nv[1] - 1) * (Nv[1] - 2)) : 0.0

@@ -5,7 +5,7 @@
 # immersed planetary body + reservoir collar (`BodyConfig`).
 #
 # Physical setup matches `LingXiaoPIC.jl/examples/scaled_magnetosphere_implicit.jl`
-# converted to Koshkarov electron skin-depth (d_e, omega_pe^-1, c) units:
+# converted to electron skin-depth (d_e, omega_pe^-1, c) units:
 #   - m_i / m_e = 25 (d_i / d_e = 5), v_A / c = 0.06 => wpe / wce = 10/3
 #   - Omega_ci = 1 / (m_i * wpe_wce) = 0.012 omega_pe
 #   - Domain: [-36, 44] x [-32, 32] d_i = [-180, 220] x [-160, 160] d_e
@@ -359,7 +359,7 @@ function run_scaled_magnetosphere_hermite()
     out_dir = get(ENV, "OUT_DIR", joinpath(@__DIR__, "output_magnetosphere"))
     mkpath(out_dir)
 
-    # Koshkarov d_e unit conversion (m_e = 1, n_0 = 1, d_e = 1)
+    # Electron skin-depth d_e unit conversion (m_e = 1, n_0 = 1, d_e = 1)
     m_e = 1.0
     m_i = 25.0
     di_over_de = sqrt(m_i / m_e) # 5.0

@@ -38,15 +38,15 @@ using LingXiaoHermite
         # Compare 1D3V TotalDegreeModes(4) vs TensorProductModes((5, 5, 5)) for shifted Maxwellian wave
         sp_dense = HermiteSpecies(
             :e; q = -1.0, m = 1.0, Nv = (5, 5, 5), u = (0.0, 0.0, 0.0), alpha = (0.3, 0.3, 0.3),
-            collisions = KoshkarovCubicCollisions(0.5),
+            collisions = CubicCollisions(0.5),
         )
         sp_td = HermiteSpecies(
             :e; q = -1.0, m = 1.0, mode_set = TotalDegreeModes(4), u = (0.0, 0.0, 0.0), alpha = (0.3, 0.3, 0.3),
-            collisions = KoshkarovCubicCollisions(0.5),
+            collisions = CubicCollisions(0.5),
         )
         sp_hc = HermiteSpecies(
             :e; q = -1.0, m = 1.0, mode_set = HyperbolicCrossModes(4), u = (0.0, 0.0, 0.0), alpha = (0.3, 0.3, 0.3),
-            collisions = KoshkarovCubicCollisions(0.5),
+            collisions = CubicCollisions(0.5),
         )
         @test n_hermite(sp_td) == 35
         @test n_hermite(sp_hc) < n_hermite(sp_td)
@@ -97,7 +97,7 @@ using LingXiaoHermite
             sp_stiff = HermiteSpecies(
                 :e; q = -1.0, m = 1.0, mode_set = TotalDegreeModes(4),
                 u = (0.0, 0.0, 0.0), alpha = (0.25, 0.25, 0.25),
-                collisions = KoshkarovCubicCollisions(100.0),
+                collisions = CubicCollisions(100.0),
             )
             sim_i = HermiteSimulation(;
                 dim = 2, N_cells = (4, 4), x_bounds = ((0.0, 2π), (0.0, 2π)),
@@ -127,7 +127,7 @@ using LingXiaoHermite
                     species = [HermiteSpecies(:e; q = -1.0, m = 1.0, mode_set = TotalDegreeModes(4),
                         u = Tuple(sim_i.species_states[1].species.u),
                         alpha = Tuple(sim_i.species_states[1].species.alpha),
-                        collisions = KoshkarovCubicCollisions(100.0))],
+                        collisions = CubicCollisions(100.0))],
                     P = 2, max_grid_size = 4, wpe_wce = 1.0, stepper = :imex_ars222,
                 )
                 load_checkpoint!(ckpt_dir, sim_r)
@@ -188,7 +188,7 @@ using LingXiaoHermite
         sp_amr = HermiteSpecies(
             :e; q = -1.0, m = 1.0, mode_set = TotalDegreeModes(3),
             u = (0.0, 0.0, 0.0), alpha = (0.25, 0.25, 0.25),
-            collisions = KoshkarovCubicCollisions(0.2),
+            collisions = CubicCollisions(0.2),
         )
         grid1d = HermiteGrid{1}(
             (8,), ((0.0, 2π),);

@@ -26,7 +26,7 @@ function setup_alfven_wave(;
     vTe = vTi * sqrt(Float64(mi_me))
     αe = ntuple(_ -> sqrt(2.0) * vTe, Val(3))
     αi = ntuple(_ -> sqrt(2.0) * vTi, Val(3))
-    coll = KoshkarovCubicCollisions(0.5)
+    coll = CubicCollisions(0.5)
 
     sp_e = HermiteSpecies(:e; q = -1.0, m = 1.0, Nv = (Int(Nv[1]), Int(Nv[2]), Int(Nv[3])), alpha = αe, collisions = coll, FT = FT)
     sp_i = HermiteSpecies(:i; q = 1.0, m = Float64(mi_me), Nv = (Int(Nv[1]), Int(Nv[2]), Int(Nv[3])), alpha = αi, collisions = coll, FT = FT)
