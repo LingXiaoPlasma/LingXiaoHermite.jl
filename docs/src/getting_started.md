@@ -2,7 +2,7 @@
 
 ## Installation
 
-`LingXiaoHermite.jl` depends on [`AMReX.jl`](https://github.com/henry2004y/AMReX.jl) (registered in Julia `General`). From the workspace root:
+`LingXiaoHermite.jl` depends on [`AMReX.jl`](https://github.com/henry2004y/AMReX.jl). From the workspace root:
 
 ```bash
 julia --project=LingXiaoHermite.jl -e 'using Pkg; Pkg.instantiate()'
