@@ -1,6 +1,8 @@
+<img align="right" src="docs/src/assets/logo.svg" alt="LingXiaoPlasma logo" width="110">
+
 # LingXiaoHermite.jl
 
-Multi-dimensional (**1D3V / 2D3V / 3D3V**) asymmetrically-weighted (AW) **Hermite–Discontinuous Galerkin (DG) Vlasov–Maxwell** solver in Julia, built on top of [`AMReX.jl`](https://github.com/henry2004y/AMReX.jl).
+Multi-dimensional (**1D3V / 2D3V / 3D3V**) asymmetrically-weighted (AW) **Hermite–Discontinuous Galerkin (DG) Vlasov–Maxwell** solver in Julia (**灵鸮 / 凌霄**, *Língxiāo*), built on top of [`AMReX.jl`](https://github.com/henry2004y/AMReX.jl).
 
 Follows Koshkarov et al. (2020) (*"The multi-dimensional Hermite-discontinuous Galerkin method for the Vlasov-Maxwell equations"*) using a **nodal Gauss-Lobatto-Legendre (GLL)** tensor-product DG spatial discretization (no Fourier/spectral spatial discretization) with cubic artificial collisions and optional Viriato-style hypercollisions (Loureiro et al. 2015).
 

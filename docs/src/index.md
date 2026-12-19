@@ -4,7 +4,7 @@ CurrentModule = LingXiaoHermite
 
 # LingXiaoHermite.jl
 
-**`LingXiaoHermite.jl`** is a multi-dimensional (**1D3V / 2D3V / 3D3V**) asymmetrically-weighted (AW) **Hermite–Discontinuous Galerkin (DG) Vlasov–Maxwell** solver in Julia, built on top of [`AMReX.jl`](https://github.com/henry2004y/AMReX.jl).
+**`LingXiaoHermite.jl`** (**灵鸮 / 凌霄**, *Língxiāo*) is a multi-dimensional (**1D3V / 2D3V / 3D3V**) asymmetrically-weighted (AW) **Hermite–Discontinuous Galerkin (DG) Vlasov–Maxwell** solver in Julia, built on top of [`AMReX.jl`](https://github.com/henry2004y/AMReX.jl).
 
 Following **Koshkarov et al. (2020)** (*"The multi-dimensional Hermite-discontinuous Galerkin method for the Vlasov-Maxwell equations"*, SPS-DG) — while replacing modal triple-integral contractions with a **nodal Gauss-Lobatto-Legendre (GLL) tensor-product DG** discretization in physical space (no Fourier/spectral spatial discretization) — `LingXiaoHermite.jl` provides:
 
