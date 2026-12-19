@@ -1,6 +1,8 @@
 using Test
 using Printf
 using AMReX
+using JLD2
+using WriteVTK
 using LingXiaoHermite
 using LingXiaoTest: run_hygiene_checks
 

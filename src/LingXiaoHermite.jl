@@ -14,7 +14,6 @@ artificial collisions and optional Viriato-style hypercollisions
 module LingXiaoHermite
 
 using AMReX: AMReX, build_amrcore, cache_level_geometries, n_levels
-using JLD2: JLD2
 using LinearAlgebra: Diagonal, SymTridiagonal, dot, eigen, ldiv!, lu!, norm
 using LingXiaoBase: @_cpu_batch, AbstractAMReXGrid, AbstractCallback, AbstractPlasmaSimulation,
     AbstractPlasmaSpecies, AbstractTimedObject, AbstractUnitSystem, Bit, GLLBasis, GLLMortar,
@@ -27,7 +26,6 @@ using PrecompileTools: @compile_workload, @setup_workload
 using Printf: @printf, @sprintf
 using StaticArrays: MMatrix, MVector, SMatrix, SVector
 using TimerOutputs: TimerOutput, @timeit, print_timer, reset_timer!
-using WriteVTK: WriteVTK
 
 include("mode_index.jl")
 include("hermite.jl")

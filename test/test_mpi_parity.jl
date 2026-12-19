@@ -1,5 +1,6 @@
 using Test
 using AMReX
+using WriteVTK
 using LingXiaoHermite
 
 # 2-rank MPI parity test (launched via AMReX's active jlamrex_jll / MPIPreferences mpiexec -n 2)

@@ -4,7 +4,8 @@ using AMReX
 using LingXiaoBase
 using LingXiaoBase: Bit
 using LingXiaoHermite
-const JLD2 = LingXiaoHermite.JLD2
+using JLD2: JLD2
+using WriteVTK
 
 if AMReX.is_gpu_build() && !haskey(ENV, "LINGXIAO_HERMITE_GPU_PARITY_OUT")
     const _KA_MOD = Base.require(Base.PkgId(Base.UUID("63c18a36-062a-441e-b654-da1e3ab1ce7c"), "KernelAbstractions"))
