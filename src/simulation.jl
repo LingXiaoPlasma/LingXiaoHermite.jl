@@ -244,6 +244,8 @@ function HermiteSimulation(;
 end
 
 LingXiaoBase.units(sim::HermiteSimulation) = sim.units
+@inline LingXiaoBase.simulation_time(sim::HermiteSimulation) = sim.t
+@inline LingXiaoBase.simulation_step(sim::HermiteSimulation) = sim.step
 
 function LingXiaoBase.reallocate_fields!(sim::HermiteSimulation)
     grid = sim.grid
