@@ -480,8 +480,10 @@ try
                         is_imp = occursin("imex", k) || occursin("strang", k)
                         rt = is_f32 ? 1.0e-5 : (is_imp ? 1.0e-9 : 1.0e-11)
                         at = is_f32 ? 1.0e-5 : (is_imp ? 1.0e-10 : 1.0e-12)
+                        # Symmetric ±2e4 ion pz cancellation gives ~1 ULP (~3.6e-12) reduction-order drift
+                        at_diag = (k == "bench_tearing") ? 1.0e-11 : at
                         _check_state_parity(c.state, r.state; rtol = rt, atol = at)
-                        _check_diag_parity(c.diag, r.diag; rtol = rt, atol = at)
+                        _check_diag_parity(c.diag, r.diag; rtol = rt, atol = at_diag)
                     end
                 end
             end
