@@ -31,6 +31,261 @@ mutable struct _DiagEMAcc
     gauss2::Float64
 end
 
+@inline function _accum_species_cell_diag(
+        C::AbstractArray, cell_base::Int, nn::Int, stride::Int,
+        i000::Int, i100::Int, i010::Int, i001::Int, i200::Int, i020::Int, i002::Int,
+        w_sp::AbstractVector{Float64}, vol_a::Float64, ms::Float64,
+        ux::Float64, uy::Float64, uz::Float64, αx::Float64, αy::Float64, αz::Float64,
+        ux2_a::Float64, uy2_a::Float64, uz2_a::Float64,
+        s2_uxa::Float64, s2_uya::Float64, s2_uza::Float64,
+        a2_x::Float64, a2_y::Float64, a2_z::Float64, inv_sqrt2::Float64,
+    )
+    cN = 0.0; cK = 0.0; cpx = 0.0; cpy = 0.0; cpz = 0.0
+    @inbounds for s in 1:nn
+        base_off = (cell_base + (s - 1)) * stride
+        ws = w_sp[s] * vol_a
+        c000 = _get_moment(C, base_off, i000)
+        c100 = _get_moment(C, base_off, i100)
+        c010 = _get_moment(C, base_off, i010)
+        c001 = _get_moment(C, base_off, i001)
+        c200 = _get_moment(C, base_off, i200)
+        c020 = _get_moment(C, base_off, i020)
+        c002 = _get_moment(C, base_off, i002)
+
+        cN += ws * c000
+        cpx += ms * ws * (ux * c000 + αx * inv_sqrt2 * c100)
+        cpy += ms * ws * (uy * c000 + αy * inv_sqrt2 * c010)
+        cpz += ms * ws * (uz * c000 + αz * inv_sqrt2 * c001)
+
+        v2_x = ux2_a * c000 + s2_uxa * c100 + a2_x * c200
+        v2_y = uy2_a * c000 + s2_uya * c010 + a2_y * c020
+        v2_z = uz2_a * c000 + s2_uza * c001 + a2_z * c002
+        cK += 0.5 * ms * ws * (v2_x + v2_y + v2_z)
+    end
+    return cN, cK, cpx, cpy, cpz
+end
+
+function _accumulate_species_diag_cpu!(
+        part_nums::Vector{Float64},
+        kin_es::Vector{Float64},
+        species_states::AbstractVector{<:AbstractSpeciesState{ND}},
+        fields::MaxwellFields{ND},
+        w_sp::AbstractVector{Float64},
+        vol_x::Float64,
+        nn::Int,
+        mask::Union{Nothing, AMReX.JliMultiFab},
+    )::NTuple{3, Float64} where {ND}
+    inv_sqrt2 = inv(sqrt(2.0))
+    sqrt2 = sqrt(2.0)
+    loc_px = 0.0; loc_py = 0.0; loc_pz = 0.0
+
+    for (si, st) in enumerate(species_states)
+        sp = st.species
+        ms = Float64(sp.m)
+        αx, αy, αz = Float64(sp.alpha[1]), Float64(sp.alpha[2]), Float64(sp.alpha[3])
+        ux, uy, uz = Float64(sp.u[1]), Float64(sp.u[2]), Float64(sp.u[3])
+        vol_a = vol_x * αx * αy * αz
+        mi = _moment_indices(st)
+        stride = mi.nh
+        i000, i100, i010, i001 = mi.i000, mi.i100, mi.i010, mi.i001
+        i200, i020, i002 = mi.i200, mi.i020, mi.i002
+        ux2_a = ux * ux + 0.5 * αx * αx
+        uy2_a = uy * uy + 0.5 * αy * αy
+        uz2_a = uz * uz + 0.5 * αz * αz
+        s2_uxa = sqrt2 * ux * αx
+        s2_uya = sqrt2 * uy * αy
+        s2_uza = sqrt2 * uz * αz
+        a2_x = αx * αx * inv_sqrt2
+        a2_y = αy * αy * inv_sqrt2
+        a2_z = αz * αz * inv_sqrt2
+
+        loc_N = 0.0
+        loc_K = 0.0
+        if mask === nothing
+            for patch in st.patches
+                C = patch.C
+                ncells = length(patch.rx) * length(patch.ry) * length(patch.rz)
+                @inbounds for cell_lin in 0:(ncells - 1)
+                    cN, cK, cpx, cpy, cpz = _accum_species_cell_diag(
+                        C, cell_lin * nn, nn, stride,
+                        i000, i100, i010, i001, i200, i020, i002,
+                        w_sp, vol_a, ms, ux, uy, uz, αx, αy, αz,
+                        ux2_a, uy2_a, uz2_a, s2_uxa, s2_uya, s2_uza, a2_x, a2_y, a2_z, inv_sqrt2,
+                    )
+                    loc_N += cN; loc_K += cK; loc_px += cpx; loc_py += cpy; loc_pz += cpz
+                end
+            end
+        else
+            sp_acc = MVector{5, Float64}(0.0, 0.0, 0.0, 0.0, 0.0)
+            AMReX.each_fab(fields.Ex) do mfi, vbx, _
+                gidx = Int(AMReX.grid_index(mfi))
+                pidx = get(st.patch_map, gidx, 0)
+                pidx == 0 && return
+                patch = st.patches[pidx]
+                C = patch.C
+                marr = AMReX.iarray4(mask, mfi)
+                rx, ry, rz = AMReX.bounds(vbx)
+                nx, ny = length(patch.rx), length(patch.ry)
+                ix0, jy0, kz0 = first(patch.rx) - 1, first(patch.ry) - 1, first(patch.rz) - 1
+                fN = 0.0; fK = 0.0; fpx = 0.0; fpy = 0.0; fpz = 0.0
+                @inbounds for k in rz, j in ry, i in rx
+                    marr[i, j, k, 1] != 0 && continue
+                    cell_lin = (i - ix0 - 1) + nx * ((j - jy0 - 1) + ny * (k - kz0 - 1))
+                    cN, cK, cpx, cpy, cpz = _accum_species_cell_diag(
+                        C, cell_lin * nn, nn, stride,
+                        i000, i100, i010, i001, i200, i020, i002,
+                        w_sp, vol_a, ms, ux, uy, uz, αx, αy, αz,
+                        ux2_a, uy2_a, uz2_a, s2_uxa, s2_uya, s2_uza, a2_x, a2_y, a2_z, inv_sqrt2,
+                    )
+                    fN += cN; fK += cK; fpx += cpx; fpy += cpy; fpz += cpz
+                end
+                sp_acc[1] += fN
+                sp_acc[2] += fK
+                sp_acc[3] += fpx
+                sp_acc[4] += fpy
+                sp_acc[5] += fpz
+            end
+            loc_N += sp_acc[1]
+            loc_K += sp_acc[2]
+            loc_px += sp_acc[3]
+            loc_py += sp_acc[4]
+            loc_pz += sp_acc[5]
+        end
+        part_nums[si] += loc_N
+        kin_es[si] += loc_K
+    end
+    return (loc_px, loc_py, loc_pz)
+end
+
+function _accumulate_em_diag_cpu!(
+        acc::_DiagEMAcc,
+        fields::MaxwellFields{ND},
+        D::AbstractMatrix{Float64},
+        w_sp::AbstractVector{Float64},
+        vol_x::Float64,
+        inv_dx,
+        inv_Ω2::Float64,
+        gauss_q_fac::Float64,
+        P::Int,
+        nn::Int,
+        mask::Union{Nothing, AMReX.JliMultiFab},
+    ) where {ND}
+    AMReX.each_fab(fields.Ex) do mfi, vbx, ex
+        ey = AMReX.array4(fields.Ey, mfi)
+        ez = AMReX.array4(fields.Ez, mfi)
+        bx = AMReX.array4(fields.Bx, mfi)
+        by = AMReX.array4(fields.By, mfi)
+        bz = AMReX.array4(fields.Bz, mfi)
+        rho = AMReX.array4(fields.rho, mfi)
+        marr = mask !== nothing ? AMReX.iarray4(mask, mfi) : nothing
+        rx, ry, rz = AMReX.bounds(vbx)
+
+        f_ee = 0.0; f_me = 0.0
+        f_pemx = 0.0; f_pemy = 0.0; f_pemz = 0.0
+        f_divB2 = 0.0; f_gauss2 = 0.0
+
+        @inbounds for k in rz, j in ry, i in rx
+            (marr !== nothing && marr[i, j, k, 1] != 0) && continue
+            for s in 1:nn
+                wt = w_sp[s] * vol_x
+                Exv, Eyv, Ezv = ex[i, j, k, s], ey[i, j, k, s], ez[i, j, k, s]
+                Bxv, Byv, Bzv = bx[i, j, k, s], by[i, j, k, s], bz[i, j, k, s]
+                f_ee += 0.5 * inv_Ω2 * wt * (Exv^2 + Eyv^2 + Ezv^2)
+                f_me += 0.5 * inv_Ω2 * wt * (Bxv^2 + Byv^2 + Bzv^2)
+                f_pemx += inv_Ω2 * wt * (Eyv * Bzv - Ezv * Byv)
+                f_pemy += inv_Ω2 * wt * (Ezv * Bxv - Exv * Bzv)
+                f_pemz += inv_Ω2 * wt * (Exv * Byv - Eyv * Bxv)
+            end
+
+            # Local element-interior divergence diagnostics (for P >= 2)
+            if P >= 2
+                for s in 1:nn
+                    wt = w_sp[s] * vol_x
+                    divE = 0.0; divB = 0.0
+                    if ND == 1
+                        for g in 1:P
+                            dg = 2.0 * inv_dx[1] * D[s, g]
+                            divE += dg * ex[i, j, k, g]
+                            divB += dg * bx[i, j, k, g]
+                        end
+                    elseif ND == 2
+                        ax = (s - 1) % P + 1
+                        ay = (s - 1) ÷ P + 1
+                        for g in 1:P
+                            dgx = 2.0 * inv_dx[1] * D[ax, g]
+                            dgy = 2.0 * inv_dx[2] * D[ay, g]
+                            sgx = node_index_2d(g, ay, P)
+                            sgy = node_index_2d(ax, g, P)
+                            divE += dgx * ex[i, j, k, sgx] + dgy * ey[i, j, k, sgy]
+                            divB += dgx * bx[i, j, k, sgx] + dgy * by[i, j, k, sgy]
+                        end
+                    else
+                        ax = (s - 1) % P + 1
+                        rem = (s - 1) ÷ P
+                        ay = rem % P + 1
+                        az = rem ÷ P + 1
+                        for g in 1:P
+                            dgx = 2.0 * inv_dx[1] * D[ax, g]
+                            dgy = 2.0 * inv_dx[2] * D[ay, g]
+                            dgz = 2.0 * inv_dx[3] * D[az, g]
+                            sgx = node_index_3d(g, ay, az, P)
+                            sgy = node_index_3d(ax, g, az, P)
+                            sgz = node_index_3d(ax, ay, g, P)
+                            divE += dgx * ex[i, j, k, sgx] + dgy * ey[i, j, k, sgy] + dgz * ez[i, j, k, sgz]
+                            divB += dgx * bx[i, j, k, sgx] + dgy * by[i, j, k, sgy] + dgz * bz[i, j, k, sgz]
+                        end
+                    end
+                    f_divB2 += wt * divB^2
+                    f_gauss2 += wt * (divE - gauss_q_fac * rho[i, j, k, s])^2
+                end
+            end
+        end
+
+        acc.ee += f_ee
+        acc.me += f_me
+        acc.pemx += f_pemx
+        acc.pemy += f_pemy
+        acc.pemz += f_pemz
+        acc.divB2 += f_divB2
+        acc.gauss2 += f_gauss2
+    end
+    return nothing
+end
+
+function _reduce_diagnostics(
+        t::Float64,
+        step::Int,
+        part_nums::Vector{Float64},
+        kin_es::Vector{Float64},
+        loc_p::NTuple{3, Float64},
+        acc::_DiagEMAcc,
+    )::SimulationDiagnostics
+    for si in eachindex(part_nums)
+        part_nums[si] = Float64(AMReX.parallel_reduce_sum_real(part_nums[si]))
+        kin_es[si] = Float64(AMReX.parallel_reduce_sum_real(kin_es[si]))
+    end
+    ee = Float64(AMReX.parallel_reduce_sum_real(acc.ee))
+    me = Float64(AMReX.parallel_reduce_sum_real(acc.me))
+    tot_e = ee + me + sum(kin_es)
+    return SimulationDiagnostics(
+        t, step,
+        part_nums,
+        (
+            Float64(AMReX.parallel_reduce_sum_real(loc_p[1])),
+            Float64(AMReX.parallel_reduce_sum_real(loc_p[2])),
+            Float64(AMReX.parallel_reduce_sum_real(loc_p[3])),
+        ),
+        (
+            Float64(AMReX.parallel_reduce_sum_real(acc.pemx)),
+            Float64(AMReX.parallel_reduce_sum_real(acc.pemy)),
+            Float64(AMReX.parallel_reduce_sum_real(acc.pemz)),
+        ),
+        kin_es, ee, me, tot_e,
+        sqrt(max(0.0, Float64(AMReX.parallel_reduce_sum_real(acc.divB2)))),
+        sqrt(max(0.0, Float64(AMReX.parallel_reduce_sum_real(acc.gauss2)))),
+    )
+end
+
 """
     compute_diagnostics(sim) -> SimulationDiagnostics
 
@@ -51,205 +306,18 @@ function compute_diagnostics(sim)::SimulationDiagnostics
     nn = P^ND
     Ω = sim.wpe_wce
     inv_Ω2 = 1.0 / (Ω * Ω)
-    inv_sqrt2 = inv(sqrt(2.0))
-    sqrt2 = sqrt(2.0)
 
     ns = length(sim.species_states)
     part_nums = zeros(Float64, ns)
     kin_es = zeros(Float64, ns)
-    loc_px = 0.0; loc_py = 0.0; loc_pz = 0.0
-
-    for (si, st) in enumerate(sim.species_states)
-        sp = st.species
-        Mx, My, Mz = sp.M
-        ms = Float64(sp.m)
-        αx, αy, αz = Float64(sp.alpha[1]), Float64(sp.alpha[2]), Float64(sp.alpha[3])
-        ux, uy, uz = Float64(sp.u[1]), Float64(sp.u[2]), Float64(sp.u[3])
-        αvol = αx * αy * αz
-
-        loc_N = 0.0
-        loc_K = 0.0
-        if st isa SpeciesState
-            for patch in st.patches
-                C = patch.C
-                nx, ny, nz = length(patch.rx), length(patch.ry), length(patch.rz)
-                @inbounds for kz in 1:nz, jy in 1:ny, ix in 1:nx
-                    for s in 1:nn
-                        ws = w_sp[s] * vol_x * αvol
-                        c000 = Float64(C[1, 1, 1, s, ix, jy, kz])
-                        c100 = Mx >= 2 ? Float64(C[2, 1, 1, s, ix, jy, kz]) : 0.0
-                        c010 = My >= 2 ? Float64(C[1, 2, 1, s, ix, jy, kz]) : 0.0
-                        c001 = Mz >= 2 ? Float64(C[1, 1, 2, s, ix, jy, kz]) : 0.0
-                        c200 = Mx >= 3 ? Float64(C[3, 1, 1, s, ix, jy, kz]) : 0.0
-                        c020 = My >= 3 ? Float64(C[1, 3, 1, s, ix, jy, kz]) : 0.0
-                        c002 = Mz >= 3 ? Float64(C[1, 1, 3, s, ix, jy, kz]) : 0.0
-
-                        loc_N += ws * c000
-                        vx_m = ux * c000 + αx * inv_sqrt2 * c100
-                        vy_m = uy * c000 + αy * inv_sqrt2 * c010
-                        vz_m = uz * c000 + αz * inv_sqrt2 * c001
-                        loc_px += ms * ws * vx_m
-                        loc_py += ms * ws * vy_m
-                        loc_pz += ms * ws * vz_m
-
-                        v2_x = (ux^2 + 0.5 * αx^2) * c000 + sqrt2 * ux * αx * c100 + αx^2 * inv_sqrt2 * c200
-                        v2_y = (uy^2 + 0.5 * αy^2) * c000 + sqrt2 * uy * αy * c010 + αy^2 * inv_sqrt2 * c020
-                        v2_z = (uz^2 + 0.5 * αz^2) * c000 + sqrt2 * uz * αz * c001 + αz^2 * inv_sqrt2 * c002
-                        loc_K += 0.5 * ms * ws * (v2_x + v2_y + v2_z)
-                    end
-                end
-            end
-        else
-            tbl = st.table
-            i000, i100, i010, i001 = tbl.idx_000, tbl.idx_100, tbl.idx_010, tbl.idx_001
-            i200, i020, i002 = tbl.idx_200, tbl.idx_020, tbl.idx_002
-            for patch in st.patches
-                C = patch.C
-                nx, ny, nz = length(patch.rx), length(patch.ry), length(patch.rz)
-                @inbounds for kz in 1:nz, jy in 1:ny, ix in 1:nx
-                    for s in 1:nn
-                        ws = w_sp[s] * vol_x * αvol
-                        c000 = i000 > 0 ? Float64(C[i000, s, ix, jy, kz]) : 0.0
-                        c100 = i100 > 0 ? Float64(C[i100, s, ix, jy, kz]) : 0.0
-                        c010 = i010 > 0 ? Float64(C[i010, s, ix, jy, kz]) : 0.0
-                        c001 = i001 > 0 ? Float64(C[i001, s, ix, jy, kz]) : 0.0
-                        c200 = i200 > 0 ? Float64(C[i200, s, ix, jy, kz]) : 0.0
-                        c020 = i020 > 0 ? Float64(C[i020, s, ix, jy, kz]) : 0.0
-                        c002 = i002 > 0 ? Float64(C[i002, s, ix, jy, kz]) : 0.0
-
-                        loc_N += ws * c000
-                        vx_m = ux * c000 + αx * inv_sqrt2 * c100
-                        vy_m = uy * c000 + αy * inv_sqrt2 * c010
-                        vz_m = uz * c000 + αz * inv_sqrt2 * c001
-                        loc_px += ms * ws * vx_m
-                        loc_py += ms * ws * vy_m
-                        loc_pz += ms * ws * vz_m
-
-                        v2_x = (ux^2 + 0.5 * αx^2) * c000 + sqrt2 * ux * αx * c100 + αx^2 * inv_sqrt2 * c200
-                        v2_y = (uy^2 + 0.5 * αy^2) * c000 + sqrt2 * uy * αy * c010 + αy^2 * inv_sqrt2 * c020
-                        v2_z = (uz^2 + 0.5 * αz^2) * c000 + sqrt2 * uz * αz * c001 + αz^2 * inv_sqrt2 * c002
-                        loc_K += 0.5 * ms * ws * (v2_x + v2_y + v2_z)
-                    end
-                end
-            end
-        end
-        part_nums[si] = Float64(AMReX.parallel_reduce_sum_real(loc_N))
-        kin_es[si] = Float64(AMReX.parallel_reduce_sum_real(loc_K))
-    end
+    loc_p = _accumulate_species_diag_cpu!(part_nums, kin_es, sim.species_states, sim.fields, w_sp, vol_x, nn, nothing)
 
     # Ensure rho is up to date for Gauss's law diagnostic
     compute_moments!(sim.fields, sim.species_states, grid)
 
     acc = _DiagEMAcc(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
-    D = sim.basis_f64.D
-
-    AMReX.each_fab(sim.fields.Ex) do mfi, vbx, ex
-        ey = AMReX.array4(sim.fields.Ey, mfi)
-        ez = AMReX.array4(sim.fields.Ez, mfi)
-        bx = AMReX.array4(sim.fields.Bx, mfi)
-        by = AMReX.array4(sim.fields.By, mfi)
-        bz = AMReX.array4(sim.fields.Bz, mfi)
-        rho = AMReX.array4(sim.fields.rho, mfi)
-        rx, ry, rz = AMReX.bounds(vbx)
-
-        f_ee = 0.0; f_me = 0.0
-        f_pemx = 0.0; f_pemy = 0.0; f_pemz = 0.0
-        f_divB2 = 0.0; f_gauss2 = 0.0
-
-        @inbounds for k in rz, j in ry, i in rx
-            for s in 1:nn
-                wt = w_sp[s] * vol_x
-                Exv, Eyv, Ezv = ex[i, j, k, s], ey[i, j, k, s], ez[i, j, k, s]
-                Bxv, Byv, Bzv = bx[i, j, k, s], by[i, j, k, s], bz[i, j, k, s]
-                f_ee += 0.5 * inv_Ω2 * wt * (Exv^2 + Eyv^2 + Ezv^2)
-                f_me += 0.5 * inv_Ω2 * wt * (Bxv^2 + Byv^2 + Bzv^2)
-                f_pemx += inv_Ω2 * wt * (Eyv * Bzv - Ezv * Byv)
-                f_pemy += inv_Ω2 * wt * (Ezv * Bxv - Exv * Bzv)
-                f_pemz += inv_Ω2 * wt * (Exv * Byv - Eyv * Bxv)
-            end
-
-            # Local element-interior divergence diagnostics (for P >= 2)
-            if P >= 2
-                for s in 1:nn
-                    wt = w_sp[s] * vol_x
-                    if ND == 1
-                        ax = s
-                        dEx = 0.0; dBx = 0.0
-                        for g in 1:P
-                            dg = 2.0 * inv_dx[1] * D[ax, g]
-                            dEx += dg * ex[i, j, k, g]
-                            dBx += dg * bx[i, j, k, g]
-                        end
-                        f_divB2 += wt * dBx^2
-                        f_gauss2 += wt * (dEx - Ω * rho[i, j, k, s])^2
-                    elseif ND == 2
-                        ax = (s - 1) % P + 1
-                        ay = (s - 1) ÷ P + 1
-                        divE = 0.0; divB = 0.0
-                        for g in 1:P
-                            dgx = 2.0 * inv_dx[1] * D[ax, g]
-                            dgy = 2.0 * inv_dx[2] * D[ay, g]
-                            sgx = node_index_2d(g, ay, P)
-                            sgy = node_index_2d(ax, g, P)
-                            divE += dgx * ex[i, j, k, sgx] + dgy * ey[i, j, k, sgy]
-                            divB += dgx * bx[i, j, k, sgx] + dgy * by[i, j, k, sgy]
-                        end
-                        f_divB2 += wt * divB^2
-                        f_gauss2 += wt * (divE - Ω * rho[i, j, k, s])^2
-                    else
-                        ax = (s - 1) % P + 1
-                        rem = (s - 1) ÷ P
-                        ay = rem % P + 1
-                        az = rem ÷ P + 1
-                        divE = 0.0; divB = 0.0
-                        for g in 1:P
-                            dgx = 2.0 * inv_dx[1] * D[ax, g]
-                            dgy = 2.0 * inv_dx[2] * D[ay, g]
-                            dgz = 2.0 * inv_dx[3] * D[az, g]
-                            divE += dgx * ex[i, j, k, node_index_3d(g, ay, az, P)] +
-                                dgy * ey[i, j, k, node_index_3d(ax, g, az, P)] +
-                                dgz * ez[i, j, k, node_index_3d(ax, ay, g, P)]
-                            divB += dgx * bx[i, j, k, node_index_3d(g, ay, az, P)] +
-                                dgy * by[i, j, k, node_index_3d(ax, g, az, P)] +
-                                dgz * bz[i, j, k, node_index_3d(ax, ay, g, P)]
-                        end
-                        f_divB2 += wt * divB^2
-                        f_gauss2 += wt * (divE - Ω * rho[i, j, k, s])^2
-                    end
-                end
-            end
-        end
-
-        acc.ee += f_ee
-        acc.me += f_me
-        acc.pemx += f_pemx
-        acc.pemy += f_pemy
-        acc.pemz += f_pemz
-        acc.divB2 += f_divB2
-        acc.gauss2 += f_gauss2
-    end
-
-    ee = Float64(AMReX.parallel_reduce_sum_real(acc.ee))
-    me = Float64(AMReX.parallel_reduce_sum_real(acc.me))
-    tot_e = ee + me + sum(kin_es)
-
-    return SimulationDiagnostics(
-        sim.t, sim.step,
-        part_nums,
-        (
-            Float64(AMReX.parallel_reduce_sum_real(loc_px)),
-            Float64(AMReX.parallel_reduce_sum_real(loc_py)),
-            Float64(AMReX.parallel_reduce_sum_real(loc_pz)),
-        ),
-        (
-            Float64(AMReX.parallel_reduce_sum_real(acc.pemx)),
-            Float64(AMReX.parallel_reduce_sum_real(acc.pemy)),
-            Float64(AMReX.parallel_reduce_sum_real(acc.pemz)),
-        ),
-        kin_es, ee, me, tot_e,
-        sqrt(Float64(AMReX.parallel_reduce_sum_real(acc.divB2))),
-        sqrt(Float64(AMReX.parallel_reduce_sum_real(acc.gauss2))),
-    )
+    _accumulate_em_diag_cpu!(acc, sim.fields, sim.basis_f64.D, w_sp, vol_x, inv_dx, inv_Ω2, Ω, P, nn, nothing)
+    return _reduce_diagnostics(sim.t, sim.step, part_nums, kin_es, loc_p, acc)
 end
 
 """
@@ -310,7 +378,9 @@ function write_hermite_plotfile(filename::AbstractString, sim; hdf5::Bool = fals
                 sp = st.species
                 patch = st.patches[st.patch_map[gidx]]
                 C = patch.C
-                Mx, My, Mz = sp.M
+                mi = _moment_indices(st)
+                stride = mi.nh
+                i000, i100, i010, i001 = mi.i000, mi.i100, mi.i010, mi.i001
                 αx, αy, αz = Float64(sp.alpha[1]), Float64(sp.alpha[2]), Float64(sp.alpha[3])
                 ux, uy, uz = Float64(sp.u[1]), Float64(sp.u[2]), Float64(sp.u[3])
                 αvol = αx * αy * αz
@@ -319,21 +389,15 @@ function write_hermite_plotfile(filename::AbstractString, sim; hdf5::Bool = fals
                     ig = first(patch.rx) + ix - 1
                     jg = first(patch.ry) + jy - 1
                     kg = first(patch.rz) + kz - 1
+                    cell_base = ((ix - 1) + nx * ((jy - 1) + ny * (kz - 1))) * nn
                     n_acc = 0.0; vx_acc = 0.0; vy_acc = 0.0; vz_acc = 0.0
                     for s in 1:nn
+                        base_off = (cell_base + (s - 1)) * stride
                         wt = w_sp[s] * inv_vol_ref * αvol
-                        if st isa SpeciesState
-                            c000 = Float64(C[1, 1, 1, s, ix, jy, kz])
-                            c100 = Mx >= 2 ? Float64(C[2, 1, 1, s, ix, jy, kz]) : 0.0
-                            c010 = My >= 2 ? Float64(C[1, 2, 1, s, ix, jy, kz]) : 0.0
-                            c001 = Mz >= 2 ? Float64(C[1, 1, 2, s, ix, jy, kz]) : 0.0
-                        else
-                            tbl = st.table
-                            c000 = tbl.idx_000 > 0 ? Float64(C[tbl.idx_000, s, ix, jy, kz]) : 0.0
-                            c100 = tbl.idx_100 > 0 ? Float64(C[tbl.idx_100, s, ix, jy, kz]) : 0.0
-                            c010 = tbl.idx_010 > 0 ? Float64(C[tbl.idx_010, s, ix, jy, kz]) : 0.0
-                            c001 = tbl.idx_001 > 0 ? Float64(C[tbl.idx_001, s, ix, jy, kz]) : 0.0
-                        end
+                        c000 = _get_moment(C, base_off, i000)
+                        c100 = _get_moment(C, base_off, i100)
+                        c010 = _get_moment(C, base_off, i010)
+                        c001 = _get_moment(C, base_off, i001)
                         n_acc += wt * c000
                         vx_acc += wt * (ux * c000 + αx * inv_sqrt2 * c100)
                         vy_acc += wt * (uy * c000 + αy * inv_sqrt2 * c010)
@@ -406,6 +470,18 @@ function save_checkpoint(dir::AbstractString, sim)
     return d
 end
 
+function _load_optional_glm_mf!(mf, d::String, name::String, clev::Int)
+    if isdir(joinpath(d, "Level_$(clev)", name)) || isfile(joinpath(d, "Level_$(clev)", "$(name)_H")) || isdir(joinpath(d, name))
+        try
+            LingXiaoIO.read_level_mfs!(mf, d, name; lev = clev)
+            return nothing
+        catch
+        end
+    end
+    AMReX.set_val!(mf, 0.0)
+    return nothing
+end
+
 """
     load_checkpoint!(path::AbstractString, sim; restore_hierarchy = true)
 
@@ -433,24 +509,8 @@ function load_checkpoint!(path::AbstractString, sim; restore_hierarchy::Bool = t
             )
             LingXiaoIO.read_level_mfs!(mf, d, String(nm); lev = clev)
         end
-        if isdir(joinpath(d, "Level_$(clev)", "psi_B")) || isfile(joinpath(d, "Level_$(clev)", "psi_B_H")) || isdir(joinpath(d, "psi_B"))
-            try
-                LingXiaoIO.read_level_mfs!(sim.fields.psi_B, d, "psi_B"; lev = clev)
-            catch
-                AMReX.set_val!(sim.fields.psi_B, 0.0)
-            end
-        else
-            AMReX.set_val!(sim.fields.psi_B, 0.0)
-        end
-        if isdir(joinpath(d, "Level_$(clev)", "phi_E")) || isfile(joinpath(d, "Level_$(clev)", "phi_E_H")) || isdir(joinpath(d, "phi_E"))
-            try
-                LingXiaoIO.read_level_mfs!(sim.fields.phi_E, d, "phi_E"; lev = clev)
-            catch
-                AMReX.set_val!(sim.fields.phi_E, 0.0)
-            end
-        else
-            AMReX.set_val!(sim.fields.phi_E, 0.0)
-        end
+        _load_optional_glm_mf!(sim.fields.psi_B, d, "psi_B", clev)
+        _load_optional_glm_mf!(sim.fields.phi_E, d, "phi_E", clev)
         fill_em_ghosts!(sim.fields, sim.grid; bc_type = sim.bc_type, glm_B = sim.glm_ch > 0.0, glm_E = sim.glm_ce > 0.0)
 
         if !isempty(sim.species_states)

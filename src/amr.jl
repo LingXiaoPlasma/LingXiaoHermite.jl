@@ -203,7 +203,7 @@ function _restrict_3d!(
             s = zero(FT)
             for iy in 1:P
                 s += FT(RL[jy, iy]) * tmp_z[cx, 1, ix, iy, jz] +
-                     FT(RR[jy, iy]) * tmp_z[cx, 2, ix, iy, jz]
+                    FT(RR[jy, iy]) * tmp_z[cx, 2, ix, iy, jz]
             end
             tmp_yz[cx, ix, jy, jz] = s
         end
@@ -212,7 +212,7 @@ function _restrict_3d!(
         s = zero(FT)
         for ix in 1:P
             s += FT(RL[jx, ix]) * tmp_yz[1, ix, jy, jz] +
-                 FT(RR[jx, ix]) * tmp_yz[2, ix, jy, jz]
+                FT(RR[jx, ix]) * tmp_yz[2, ix, jy, jz]
         end
         u_c[node_index_3d(jx, jy, jz, P)] = s
     end
@@ -501,15 +501,15 @@ end
 # ------------------------------------------------------------------------------
 
 @inline _em_active_mfs(fields::MaxwellFields; glm_B::Bool = true, glm_E::Bool = true) =
-    if glm_B && glm_E
-        (fields.Ex, fields.Ey, fields.Ez, fields.Bx, fields.By, fields.Bz, fields.psi_B, fields.phi_E)
-    elseif glm_B
-        (fields.Ex, fields.Ey, fields.Ez, fields.Bx, fields.By, fields.Bz, fields.psi_B)
-    elseif glm_E
-        (fields.Ex, fields.Ey, fields.Ez, fields.Bx, fields.By, fields.Bz, fields.phi_E)
-    else
-        (fields.Ex, fields.Ey, fields.Ez, fields.Bx, fields.By, fields.Bz)
-    end
+if glm_B && glm_E
+    (fields.Ex, fields.Ey, fields.Ez, fields.Bx, fields.By, fields.Bz, fields.psi_B, fields.phi_E)
+elseif glm_B
+    (fields.Ex, fields.Ey, fields.Ez, fields.Bx, fields.By, fields.Bz, fields.psi_B)
+elseif glm_E
+    (fields.Ex, fields.Ey, fields.Ez, fields.Bx, fields.By, fields.Bz, fields.phi_E)
+else
+    (fields.Ex, fields.Ey, fields.Ez, fields.Bx, fields.By, fields.Bz)
+end
 
 function prolongate_em_level!(
         fields_f::MaxwellFields{ND},
@@ -679,6 +679,31 @@ end
 # Species Distribution Transfer & Coarse–Fine Face Traces (Dense + Sparse)
 # ------------------------------------------------------------------------------
 
+function _pack_species_patches_chunk!(
+        mf::AMReX.JlMultiFab,
+        patches,
+        patch_map::Dict{Int, Int},
+        nh_stride::Int,
+        c0::Int,
+        nc::Int,
+        nn::Int,
+    )
+    AMReX.each_fab(mf) do mfi, vbx, dst
+        gidx = Int(AMReX.grid_index(mfi))
+        patch = patches[patch_map[gidx]]
+        Cflat = reshape(patch.C, nh_stride, nn, length(patch.rx), length(patch.ry), length(patch.rz))
+        rx, ry, rz = AMReX.bounds(vbx)
+        ix0, jy0, kz0 = first(patch.rx) - 1, first(patch.ry) - 1, first(patch.rz) - 1
+        @inbounds for kc in rz, jc in ry, ic in rx
+            ix, jy, kz = ic - ix0, jc - jy0, kc - kz0
+            for s in 1:nn, h_loc in 1:nc
+                dst[ic, jc, kc, (h_loc - 1) * nn + s] = Float64(Cflat[c0 + h_loc - 1, s, ix, jy, kz])
+            end
+        end
+    end
+    return nothing
+end
+
 function _pack_species_chunk!(
         mf_c::AMReX.JlMultiFab,
         state::AbstractSpeciesState{ND, FT},
@@ -686,33 +711,7 @@ function _pack_species_chunk!(
         nc::Int,
         nn::Int,
     ) where {ND, FT}
-    AMReX.each_fab(mf_c) do mfi, vbx, dst
-        gidx = Int(AMReX.grid_index(mfi))
-        patch = state.patches[state.patch_map[gidx]]
-        C = patch.C
-        rx, ry, rz = AMReX.bounds(vbx)
-        ix0, jy0, kz0 = first(patch.rx) - 1, first(patch.ry) - 1, first(patch.rz) - 1
-        if state isa SpeciesState
-            nh_stride = n_hermite(state.species)
-            Cflat = reshape(C, nh_stride, nn, length(patch.rx), length(patch.ry), length(patch.rz))
-            @inbounds for kc in rz, jc in ry, ic in rx
-                ix, jy, kz = ic - ix0, jc - jy0, kc - kz0
-                for s in 1:nn, h_loc in 1:nc
-                    comp = (h_loc - 1) * nn + s
-                    dst[ic, jc, kc, comp] = Float64(Cflat[c0 + h_loc - 1, s, ix, jy, kz])
-                end
-            end
-        else
-            @inbounds for kc in rz, jc in ry, ic in rx
-                ix, jy, kz = ic - ix0, jc - jy0, kc - kz0
-                for s in 1:nn, h_loc in 1:nc
-                    comp = (h_loc - 1) * nn + s
-                    dst[ic, jc, kc, comp] = Float64(C[c0 + h_loc - 1, s, ix, jy, kz])
-                end
-            end
-        end
-    end
-    return nothing
+    return _pack_species_patches_chunk!(mf_c, state.patches, state.patch_map, n_hermite(state.species), c0, nc, nn)
 end
 
 function _unpack_species_chunk!(
@@ -907,32 +906,13 @@ function fill_cf_species_traces!(
     if fill_internal
         exchange_face_traces!(state_f, grid_f; bc_type = bc_type)
     elseif !all(grid_f.is_periodic)
-        drx, dry, drz = grid_f.dom_bounds
-        xlo, xhi = first(drx), last(drx)
-        ylo, yhi = first(dry), last(dry)
-        zlo, zhi = first(drz), last(drz)
         per = grid_f.is_periodic
         for ax in 1:ND
             per[ax] && continue
             if grid_f.is_gpu
                 _gpu_fill_cf_domain_trace!(grid_f, state_f, ax, bc_type)
             else
-                for patch in state_f.patches
-                    rx, ry, rz = patch.rx, patch.ry, patch.rz
-                    nx, ny, nz = length(rx), length(ry), length(rz)
-                    if state_f isa SparseSpeciesState
-                        _fill_domain_trace_sparse!(patch, patch.C, ax, P, nx, ny, nz, rx, ry, rz, xlo, xhi, ylo, yhi, zlo, zhi, Val(ND), bc_type)
-                    elseif ax == 1
-                        first(rx) == xlo && _fill_domain_trace_x!(patch.x_lo_nbr, patch.C, 1, 1, P, ny, nz, Val(ND), bc_type)
-                        last(rx) == xhi && _fill_domain_trace_x!(patch.x_hi_nbr, patch.C, nx, P, P, ny, nz, Val(ND), bc_type)
-                    elseif ax == 2
-                        first(ry) == ylo && _fill_domain_trace_y!(patch.y_lo_nbr, patch.C, 1, 1, P, nx, nz, Val(ND), bc_type)
-                        last(ry) == yhi && _fill_domain_trace_y!(patch.y_hi_nbr, patch.C, ny, P, P, nx, nz, Val(ND), bc_type)
-                    else
-                        first(rz) == zlo && _fill_domain_trace_z!(patch.z_lo_nbr, patch.C, 1, 1, P, nx, ny, bc_type)
-                        last(rz) == zhi && _fill_domain_trace_z!(patch.z_hi_nbr, patch.C, nz, P, P, nx, ny, bc_type)
-                    end
-                end
+                _apply_species_domain_bc_axis!(state_f, grid_f, ax, bc_type, bc_type, nothing, nothing)
             end
         end
     end
@@ -1132,7 +1112,7 @@ function HermiteAMRHierarchy(
             HermiteGrid{ND}(grid.amr; P = grid.P, coupling_level = lev - 1, max_grid_size = grid.max_grid_size);
             species = species, kwargs...,
         )
-        for lev in 1:nlev
+            for lev in 1:nlev
     ]
     covered = AMReX.JliMultiFabAllocated[]
     cf_cov = AMReX.JlMultiFabAllocated[]
@@ -1460,11 +1440,13 @@ function regrid_hermite!(
 
         # Copy EM fields onto standalone MultiFabs sharing old (ba, dm)
         mfs_src = _pack_em_mfs_for_copy(old_sim.fields; glm_B = glm_B, glm_E = glm_E)
-        mfs_copy = ntuple(k -> begin
-            m = AMReX.MultiFab(ba_old, dm_old, nn, 0)
-            AMReX.parallel_copy!(m, mfs_src[k], AMReX.geometry(amr, Int32(L - 1)); scomp = 0, dcomp = 0, ncomp = nn, snghost = 0, dnghost = 0)
-            m
-        end, length(mfs_src))
+        mfs_copy = ntuple(
+            k -> begin
+                m = AMReX.MultiFab(ba_old, dm_old, nn, 0)
+                AMReX.parallel_copy!(m, mfs_src[k], AMReX.geometry(amr, Int32(L - 1)); scomp = 0, dcomp = 0, ncomp = nn, snghost = 0, dnghost = 0)
+                m
+            end, length(mfs_src)
+        )
         old_em_snaps[L - 1] = mfs_copy
 
         # Snapshot per-species patch arrays + patch_map on old BoxArray/dmap
@@ -1474,7 +1456,7 @@ function regrid_hermite!(
                 patch_map = copy(st.patch_map),
                 species = st.species,
             )
-            for st in old_sim.species_states
+                for st in old_sim.species_states
         ]
     end
 
@@ -1612,19 +1594,7 @@ function regrid_hermite!(
                         _gpu_unpack_species_chunk!(new_grid_L, st_new, mf_new, c0, nc, nn, nothing)
                     else
                         _pack_species_chunk!(mf_new, st_new, c0, nc, nn)
-                        AMReX.each_fab(mf_old) do mfi, vbx, dst
-                            gidx = Int(AMReX.grid_index(mfi))
-                            p_old = snap.patches[snap.patch_map[gidx]]
-                            Cflat = reshape(p_old.C, nh, nn, length(p_old.rx), length(p_old.ry), length(p_old.rz))
-                            rx, ry, rz = AMReX.bounds(vbx)
-                            ix0, jy0, kz0 = first(p_old.rx) - 1, first(p_old.ry) - 1, first(p_old.rz) - 1
-                            @inbounds for kc in rz, jc in ry, ic in rx
-                                ix, jy, kz = ic - ix0, jc - jy0, kc - kz0
-                                for s in 1:nn, h_loc in 1:nc
-                                    dst[ic, jc, kc, (h_loc - 1) * nn + s] = Float64(Cflat[c0 + h_loc - 1, s, ix, jy, kz])
-                                end
-                            end
-                        end
+                        _pack_species_patches_chunk!(mf_old, snap.patches, snap.patch_map, nh, c0, nc, nn)
                         AMReX.parallel_copy!(mf_new, mf_old, geom_L; scomp = 0, dcomp = 0, ncomp = nc * nn, snghost = 0, dnghost = 0)
                         _unpack_species_chunk!(st_new, mf_new, c0, nc, nn)
                     end
@@ -1666,11 +1636,13 @@ function _snapshot_level_state(sim::HermiteSimulation{ND, FT}; glm_B::Bool = tru
     geom = AMReX.geometry(sim.grid.amr, Int32(sim.grid.coupling_level))
     nn = sim.grid.P^ND
     mfs_src = _pack_em_mfs_for_copy(sim.fields; glm_B = glm_B, glm_E = glm_E)
-    em_snap = ntuple(k -> begin
-        m = AMReX.MultiFab(ba, dm, nn, 0)
-        AMReX.parallel_copy!(m, mfs_src[k], geom; scomp = 0, dcomp = 0, ncomp = nn, snghost = 0, dnghost = 0)
-        m
-    end, length(mfs_src))
+    em_snap = ntuple(
+        k -> begin
+            m = AMReX.MultiFab(ba, dm, nn, 0)
+            AMReX.parallel_copy!(m, mfs_src[k], geom; scomp = 0, dcomp = 0, ncomp = nn, snghost = 0, dnghost = 0)
+            m
+        end, length(mfs_src)
+    )
     sp_snap = [[copy(p.C) for p in st.patches] for st in sim.species_states]
     return (em = em_snap, sp = sp_snap)
 end
@@ -1848,16 +1820,12 @@ function compute_amr_diagnostics(hier::HermiteAMRHierarchy)::SimulationDiagnosti
     w_sp = spatial_node_weights(sim0.basis_f64, Val(ND))
     Ω = sim0.wpe_wce
     inv_Ω2 = 1.0 / (Ω * Ω)
-    inv_sqrt2 = inv(sqrt(2.0))
-    sqrt2 = sqrt(2.0)
 
     ns = length(sim0.species_states)
     part_nums = zeros(Float64, ns)
     kin_es = zeros(Float64, ns)
     loc_px = 0.0; loc_py = 0.0; loc_pz = 0.0
-    loc_ee = 0.0; loc_me = 0.0
-    loc_pemx = 0.0; loc_pemy = 0.0; loc_pemz = 0.0
-    loc_divB2 = 0.0; loc_gauss2 = 0.0
+    acc = _DiagEMAcc(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
     D = sim0.basis_f64.D
 
     for L in 1:nlev
@@ -1867,165 +1835,12 @@ function compute_amr_diagnostics(hier::HermiteAMRHierarchy)::SimulationDiagnosti
         inv_dx = AMReX.inv_cell_sizes(sim.grid, sim.grid.coupling_level)
         vol_x = prod(d -> dx[d] * 0.5, 1:ND)
 
-        # Species moments over active (uncovered) cells on level L
-        for (si, st) in enumerate(sim.species_states)
-            sp = st.species
-            Mx, My, Mz = sp.M
-            ms = Float64(sp.m)
-            αx, αy, αz = Float64(sp.alpha[1]), Float64(sp.alpha[2]), Float64(sp.alpha[3])
-            ux, uy, uz = Float64(sp.u[1]), Float64(sp.u[2]), Float64(sp.u[3])
-            αvol = αx * αy * αz
-            loc_N = 0.0
-            loc_K = 0.0
-
-            AMReX.each_fab(sim.fields.Ex) do mfi, vbx, _
-                gidx = Int(AMReX.grid_index(mfi))
-                patch = st.patches[st.patch_map[gidx]]
-                marr = mask !== nothing ? AMReX.iarray4(mask, mfi) : nothing
-                rx, ry, rz = AMReX.bounds(vbx)
-                ix0, jy0, kz0 = first(rx) - 1, first(ry) - 1, first(rz) - 1
-                C = patch.C
-                if st isa SpeciesState
-                    @inbounds for k in rz, j in ry, i in rx
-                        (marr !== nothing && marr[i, j, k, 1] != 0) && continue
-                        ix, jy, kz = i - ix0, j - jy0, k - kz0
-                        for s in 1:nn
-                            ws = w_sp[s] * vol_x * αvol
-                            c000 = Float64(C[1, 1, 1, s, ix, jy, kz])
-                            c100 = Mx >= 2 ? Float64(C[2, 1, 1, s, ix, jy, kz]) : 0.0
-                            c010 = My >= 2 ? Float64(C[1, 2, 1, s, ix, jy, kz]) : 0.0
-                            c001 = Mz >= 2 ? Float64(C[1, 1, 2, s, ix, jy, kz]) : 0.0
-                            c200 = Mx >= 3 ? Float64(C[3, 1, 1, s, ix, jy, kz]) : 0.0
-                            c020 = My >= 3 ? Float64(C[1, 3, 1, s, ix, jy, kz]) : 0.0
-                            c002 = Mz >= 3 ? Float64(C[1, 1, 3, s, ix, jy, kz]) : 0.0
-                            loc_N += ws * c000
-                            loc_px += ms * ws * (ux * c000 + αx * inv_sqrt2 * c100)
-                            loc_py += ms * ws * (uy * c000 + αy * inv_sqrt2 * c010)
-                            loc_pz += ms * ws * (uz * c000 + αz * inv_sqrt2 * c001)
-                            v2_x = (ux^2 + 0.5 * αx^2) * c000 + sqrt2 * ux * αx * c100 + αx^2 * inv_sqrt2 * c200
-                            v2_y = (uy^2 + 0.5 * αy^2) * c000 + sqrt2 * uy * αy * c010 + αy^2 * inv_sqrt2 * c020
-                            v2_z = (uz^2 + 0.5 * αz^2) * c000 + sqrt2 * uz * αz * c001 + αz^2 * inv_sqrt2 * c002
-                            loc_K += 0.5 * ms * ws * (v2_x + v2_y + v2_z)
-                        end
-                    end
-                else
-                    tbl = st.table
-                    i000, i100, i010, i001 = tbl.idx_000, tbl.idx_100, tbl.idx_010, tbl.idx_001
-                    i200, i020, i002 = tbl.idx_200, tbl.idx_020, tbl.idx_002
-                    @inbounds for k in rz, j in ry, i in rx
-                        (marr !== nothing && marr[i, j, k, 1] != 0) && continue
-                        ix, jy, kz = i - ix0, j - jy0, k - kz0
-                        for s in 1:nn
-                            ws = w_sp[s] * vol_x * αvol
-                            c000 = i000 > 0 ? Float64(C[i000, s, ix, jy, kz]) : 0.0
-                            c100 = i100 > 0 ? Float64(C[i100, s, ix, jy, kz]) : 0.0
-                            c010 = i010 > 0 ? Float64(C[i010, s, ix, jy, kz]) : 0.0
-                            c001 = i001 > 0 ? Float64(C[i001, s, ix, jy, kz]) : 0.0
-                            c200 = i200 > 0 ? Float64(C[i200, s, ix, jy, kz]) : 0.0
-                            c020 = i020 > 0 ? Float64(C[i020, s, ix, jy, kz]) : 0.0
-                            c002 = i002 > 0 ? Float64(C[i002, s, ix, jy, kz]) : 0.0
-                            loc_N += ws * c000
-                            loc_px += ms * ws * (ux * c000 + αx * inv_sqrt2 * c100)
-                            loc_py += ms * ws * (uy * c000 + αy * inv_sqrt2 * c010)
-                            loc_pz += ms * ws * (uz * c000 + αz * inv_sqrt2 * c001)
-                            v2_x = (ux^2 + 0.5 * αx^2) * c000 + sqrt2 * ux * αx * c100 + αx^2 * inv_sqrt2 * c200
-                            v2_y = (uy^2 + 0.5 * αy^2) * c000 + sqrt2 * uy * αy * c010 + αy^2 * inv_sqrt2 * c020
-                            v2_z = (uz^2 + 0.5 * αz^2) * c000 + sqrt2 * uz * αz * c001 + αz^2 * inv_sqrt2 * c002
-                            loc_K += 0.5 * ms * ws * (v2_x + v2_y + v2_z)
-                        end
-                    end
-                end
-            end
-            part_nums[si] += loc_N
-            kin_es[si] += loc_K
-        end
+        px_L, py_L, pz_L = _accumulate_species_diag_cpu!(part_nums, kin_es, sim.species_states, sim.fields, w_sp, vol_x, nn, mask)
+        loc_px += px_L; loc_py += py_L; loc_pz += pz_L
 
         compute_moments!(sim.fields, sim.species_states, sim.grid)
-        AMReX.each_fab(sim.fields.Ex) do mfi, vbx, ex
-            ey = AMReX.array4(sim.fields.Ey, mfi)
-            ez = AMReX.array4(sim.fields.Ez, mfi)
-            bx = AMReX.array4(sim.fields.Bx, mfi)
-            by = AMReX.array4(sim.fields.By, mfi)
-            bz = AMReX.array4(sim.fields.Bz, mfi)
-            rho = AMReX.array4(sim.fields.rho, mfi)
-            marr = mask !== nothing ? AMReX.iarray4(mask, mfi) : nothing
-            rx, ry, rz = AMReX.bounds(vbx)
-            @inbounds for k in rz, j in ry, i in rx
-                (marr !== nothing && marr[i, j, k, 1] != 0) && continue
-                for s in 1:nn
-                    wt = w_sp[s] * vol_x
-                    Exv, Eyv, Ezv = ex[i, j, k, s], ey[i, j, k, s], ez[i, j, k, s]
-                    Bxv, Byv, Bzv = bx[i, j, k, s], by[i, j, k, s], bz[i, j, k, s]
-                    loc_ee += 0.5 * inv_Ω2 * wt * (Exv^2 + Eyv^2 + Ezv^2)
-                    loc_me += 0.5 * inv_Ω2 * wt * (Bxv^2 + Byv^2 + Bzv^2)
-                    loc_pemx += inv_Ω2 * wt * (Eyv * Bzv - Ezv * Byv)
-                    loc_pemy += inv_Ω2 * wt * (Ezv * Bxv - Exv * Bzv)
-                    loc_pemz += inv_Ω2 * wt * (Exv * Byv - Eyv * Bxv)
-                end
-                if P >= 2
-                    for s in 1:nn
-                        wt = w_sp[s] * vol_x
-                        dEx, dBx = 0.0, 0.0
-                        if ND == 1
-                            for g in 1:P
-                                fac = 2.0 * inv_dx[1] * D[s, g]
-                                dEx += fac * ex[i, j, k, g]
-                                dBx += fac * bx[i, j, k, g]
-                            end
-                        elseif ND == 2
-                            ax = (s - 1) % P + 1
-                            ay = (s - 1) ÷ P + 1
-                            for g in 1:P
-                                fx = 2.0 * inv_dx[1] * D[ax, g]
-                                fy = 2.0 * inv_dx[2] * D[ay, g]
-                                idx_x = node_index_2d(g, ay, P)
-                                idx_y = node_index_2d(ax, g, P)
-                                dEx += fx * ex[i, j, k, idx_x] + fy * ey[i, j, k, idx_y]
-                                dBx += fx * bx[i, j, k, idx_x] + fy * by[i, j, k, idx_y]
-                            end
-                        else
-                            ax = (s - 1) % P + 1
-                            t_yz = (s - 1) ÷ P
-                            ay = t_yz % P + 1
-                            az = t_yz ÷ P + 1
-                            for g in 1:P
-                                fx = 2.0 * inv_dx[1] * D[ax, g]
-                                fy = 2.0 * inv_dx[2] * D[ay, g]
-                                fz = 2.0 * inv_dx[3] * D[az, g]
-                                idx_x = node_index_3d(g, ay, az, P)
-                                idx_y = node_index_3d(ax, g, az, P)
-                                idx_z = node_index_3d(ax, ay, g, P)
-                                dEx += fx * ex[i, j, k, idx_x] + fy * ey[i, j, k, idx_y] + fz * ez[i, j, k, idx_z]
-                                dBx += fx * bx[i, j, k, idx_x] + fy * by[i, j, k, idx_y] + fz * bz[i, j, k, idx_z]
-                            end
-                        end
-                        loc_divB2 += wt * dBx^2
-                        loc_gauss2 += wt * (dEx - Ω * Ω * rho[i, j, k, s])^2
-                    end
-                end
-            end
-        end
+        _accumulate_em_diag_cpu!(acc, sim.fields, D, w_sp, vol_x, inv_dx, inv_Ω2, Ω * Ω, P, nn, mask)
     end
 
-    for si in 1:ns
-        part_nums[si] = Float64(AMReX.parallel_reduce_sum_real(part_nums[si]))
-        kin_es[si] = Float64(AMReX.parallel_reduce_sum_real(kin_es[si]))
-    end
-    px_g = Float64(AMReX.parallel_reduce_sum_real(loc_px))
-    py_g = Float64(AMReX.parallel_reduce_sum_real(loc_py))
-    pz_g = Float64(AMReX.parallel_reduce_sum_real(loc_pz))
-    ee_g = Float64(AMReX.parallel_reduce_sum_real(loc_ee))
-    me_g = Float64(AMReX.parallel_reduce_sum_real(loc_me))
-    pemx_g = Float64(AMReX.parallel_reduce_sum_real(loc_pemx))
-    pemy_g = Float64(AMReX.parallel_reduce_sum_real(loc_pemy))
-    pemz_g = Float64(AMReX.parallel_reduce_sum_real(loc_pemz))
-    divB_l2 = sqrt(max(0.0, Float64(AMReX.parallel_reduce_sum_real(loc_divB2))))
-    gauss_err_l2 = sqrt(max(0.0, Float64(AMReX.parallel_reduce_sum_real(loc_gauss2))))
-    tot_e = sum(kin_es) + ee_g + me_g
-
-    return SimulationDiagnostics(
-        hier.t, hier.step, part_nums,
-        (px_g, py_g, pz_g), (pemx_g, pemy_g, pemz_g),
-        kin_es, ee_g, me_g, tot_e, divB_l2, gauss_err_l2,
-    )
+    return _reduce_diagnostics(hier.t, hier.step, part_nums, kin_es, (loc_px, loc_py, loc_pz), acc)
 end

@@ -76,4 +76,42 @@ end
         fn_vx(x, y, z) = 0.05 * sin(y)
         @test _measure_allocs_perf(() -> init_maxwellian!(sim, 1; density = fn_n, Vx = fn_vx)) < 4096
     end
+
+    @testset "GLM, BoundaryConfig, & BodyConfig Zero-Alloc Hot Paths" begin
+        sp = HermiteSpecies(:e; q = -1.0, m = 1.0, Nv = (3, 3, 3), alpha = (0.2, 0.2, 0.2))
+        sim_glm = HermiteSimulation(;
+            dim = 2, N_cells = (8, 8), x_bounds = ((0.0, 2π), (0.0, 2π)),
+            species = [sp], P = 2, max_grid_size = 4, stepper = :ssprk3,
+            glm_ch = 1.0, glm_ce = 1.0,
+        )
+        @inferred maxwell_rhs!(sim_glm.fields, sim_glm.grid, sim_glm.basis_f64; glm_ch = 1.0, glm_ce = 1.0)
+        @test _measure_allocs_perf(() -> maxwell_rhs!(sim_glm.fields, sim_glm.grid, sim_glm.basis_f64; glm_ch = 1.0, glm_ce = 1.0)) == 0
+        @test _measure_allocs_perf(() -> step!(sim_glm; dt = 1.0e-4)) == 0
+
+        fb_in = FaceBoundary(:inflow; E_ext = (0.0, 0.0, 0.0), B_ext = (0.0, 0.0, 1.0))
+        fb_out = FaceBoundary(:outflow)
+        bc_cfg = BoundaryConfig{2}(; x_lo = fb_in, x_hi = fb_out, y_lo = fb_out, y_hi = fb_out)
+        sim_bc = HermiteSimulation(;
+            dim = 2, N_cells = (8, 8), x_bounds = ((0.0, 2π), (0.0, 2π)),
+            species = [sp], P = 2, periodic = false, bc_config = bc_cfg, max_grid_size = 4, stepper = :ssprk3,
+        )
+        st_bc = sim_bc.species_states[1]
+        @inferred fill_em_ghosts!(sim_bc.fields, sim_bc.grid; bc_config = bc_cfg)
+        @inferred exchange_face_traces!(st_bc, sim_bc.grid; bc_config = bc_cfg, species_idx = 1)
+        @test _measure_allocs_perf(() -> fill_em_ghosts!(sim_bc.fields, sim_bc.grid; bc_config = bc_cfg)) == 0
+        @test _measure_allocs_perf(() -> exchange_face_traces!(st_bc, sim_bc.grid; bc_config = bc_cfg, species_idx = 1)) == 0
+        @test _measure_allocs_perf(() -> step!(sim_bc; dt = 1.0e-4)) == 0
+
+        body = BodyConfig(;
+            center = (π, π, 0.0), R_body = 0.5, R_collar = 1.0,
+            tau_core = 0.1, tau_collar_species = [0.5], c0_collar = [1.0],
+        )
+        sim_body = HermiteSimulation(;
+            dim = 2, N_cells = (8, 8), x_bounds = ((0.0, 2π), (0.0, 2π)),
+            species = [sp], P = 2, max_grid_size = 4, stepper = :ssprk3, body = body,
+        )
+        @inferred compute_cfl_dt(sim_body)
+        @test _measure_allocs_perf(() -> compute_cfl_dt(sim_body)) == 0
+        @test _measure_allocs_perf(() -> step!(sim_body; dt = 1.0e-4)) == 0
+    end
 end

@@ -74,43 +74,23 @@ function BodyConfig(;
     )
 end
 
-@inline function _node_xyz(
-        grid::HermiteGrid{ND}, ξ::SVector{P, Float64}, dx::NTuple{3, Float64},
-        i::Int, j::Int, k::Int, s::Int,
-    ) where {ND, P}
-    plo = grid.prob_lo
-    if ND == 1
-        x = cell_node_coord(plo[1], dx[1], i, ξ[s])
-        return (x, 0.0, 0.0)
-    elseif ND == 2
-        ax = (s - 1) % P + 1
-        ay = (s - 1) ÷ P + 1
-        x = cell_node_coord(plo[1], dx[1], i, ξ[ax])
-        y = cell_node_coord(plo[2], dx[2], j, ξ[ay])
-        return (x, y, 0.0)
-    else
-        ax = (s - 1) % P + 1
-        rem = (s - 1) ÷ P
-        ay = rem % P + 1
-        az = rem ÷ P + 1
-        x = cell_node_coord(plo[1], dx[1], i, ξ[ax])
-        y = cell_node_coord(plo[2], dx[2], j, ξ[ay])
-        z = cell_node_coord(plo[3], dx[3], k, ξ[az])
-        return (x, y, z)
-    end
+const _EMPTY_F64_VEC = Float64[]
+
+@inline function _body_radius_center(x::Float64, y::Float64, z::Float64, c::NTuple{3, Float64}, ::Val{1})
+    return abs(x - c[1])
+end
+@inline function _body_radius_center(x::Float64, y::Float64, z::Float64, c::NTuple{3, Float64}, ::Val{2})
+    return hypot(x - c[1], y - c[2])
+end
+@inline function _body_radius_center(x::Float64, y::Float64, z::Float64, c::NTuple{3, Float64}, ::Val{3})
+    dx = x - c[1]
+    dy = y - c[2]
+    dz = z - c[3]
+    return sqrt(dx * dx + dy * dy + dz * dz)
 end
 
-@inline function _body_radius(x::Float64, y::Float64, z::Float64, body::BodyConfig, ::Val{1})
-    return abs(x - body.center[1])
-end
-@inline function _body_radius(x::Float64, y::Float64, z::Float64, body::BodyConfig, ::Val{2})
-    return hypot(x - body.center[1], y - body.center[2])
-end
-@inline function _body_radius(x::Float64, y::Float64, z::Float64, body::BodyConfig, ::Val{3})
-    dx = x - body.center[1]
-    dy = y - body.center[2]
-    dz = z - body.center[3]
-    return sqrt(dx * dx + dy * dy + dz * dz)
+@inline function _body_radius(x::Float64, y::Float64, z::Float64, body::BodyConfig, v::Val{ND}) where {ND}
+    return _body_radius_center(x, y, z, body.center, v)
 end
 
 function _apply_body_fields!(
@@ -179,6 +159,94 @@ function _apply_body_fields!(
     return nothing
 end
 
+struct _BodySpeciesParams{P}
+    nx::Int
+    ny::Int
+    ix0::Int
+    jy0::Int
+    kz0::Int
+    nn::Int
+    nh::Int
+    i000::Int
+    plo::NTuple{3, Float64}
+    dx::NTuple{3, Float64}
+    center::NTuple{3, Float64}
+    ξ::SVector{P, Float64}
+    rb::Float64
+    rc::Float64
+    inv_span::Float64
+    f_core::Float64
+    dt::Float64
+    tau_collar::Float64
+    c0_target::Float64
+    has_full_target::Bool
+end
+
+@inline function _apply_body_species_cell!(
+        cell_id::Int,
+        C::AbstractArray{FT},
+        C_targ::AbstractVector{Float64},
+        pr::_BodySpeciesParams{P},
+        ::Val{ND},
+    ) where {FT <: AbstractFloat, P, ND}
+    rem1 = cell_id - 1
+    ix = rem1 % pr.nx + 1
+    rem2 = rem1 ÷ pr.nx
+    jy = rem2 % pr.ny + 1
+    kz = rem2 ÷ pr.ny + 1
+    ig = pr.ix0 + ix
+    jg = pr.jy0 + jy
+    kg = pr.kz0 + kz
+    nh = pr.nh
+    cell_off = (cell_id - 1) * pr.nn * nh
+    @inbounds for s in 1:pr.nn
+        x, y, z = _node_xyz_plo(pr.plo, pr.ξ, pr.dx, ig, jg, kg, s, Val(ND))
+        r = _body_radius_center(x, y, z, pr.center, Val(ND))
+        f_relax = if r <= pr.rb
+            pr.f_core
+        elseif pr.tau_collar > 0.0 && r < pr.rc && pr.inv_span > 0.0
+            w = 0.5 * (1.0 + cos(Float64(pi) * (r - pr.rb) * pr.inv_span))
+            exp(-w * pr.dt / pr.tau_collar)
+        else
+            -1.0
+        end
+        f_relax < 0.0 && continue
+        s_off = cell_off + (s - 1) * nh
+        if pr.has_full_target
+            for h in 1:nh
+                val = Float64(C[s_off + h])
+                targ = C_targ[h]
+                C[s_off + h] = FT(targ + f_relax * (val - targ))
+            end
+        else
+            i000 = pr.i000
+            c0_t = pr.c0_target
+            for h in 1:nh
+                val = Float64(C[s_off + h])
+                if h == i000
+                    C[s_off + h] = FT(c0_t + f_relax * (val - c0_t))
+                else
+                    C[s_off + h] = FT(f_relax * val)
+                end
+            end
+        end
+    end
+    return nothing
+end
+
+function _apply_body_species_batch!(
+        n_cells::Int,
+        C::AbstractArray{FT},
+        C_targ::Vector{Float64},
+        pr::_BodySpeciesParams{P},
+        valND::Val{ND},
+    ) where {FT <: AbstractFloat, P, ND}
+    @_cpu_batch for cell_id in 1:n_cells
+        _apply_body_species_cell!(cell_id, C, C_targ, pr, valND)
+    end
+    return nothing
+end
+
 function _apply_body_species!(
         st::AbstractSpeciesState{ND, FT},
         grid::HermiteGrid{ND},
@@ -192,6 +260,8 @@ function _apply_body_species!(
     ) where {ND, FT <: AbstractFloat, P}
     nn = P^ND
     ξ = basis_f64.ξ
+    plo = grid.prob_lo
+    center = body.center
     rb = body.R_body
     rc = body.R_collar
     inv_span = rc > rb ? 1.0 / (rc - rb) : 0.0
@@ -199,69 +269,18 @@ function _apply_body_species!(
     nh = st isa SparseSpeciesState ? st.table.n_modes : n_hermite(st.species)
     i000 = st isa SparseSpeciesState ? st.table.idx_000 : 1
     has_full_target = C_target !== nothing && length(C_target) == nh
+    C_targ = has_full_target ? C_target : _EMPTY_F64_VEC
+    valND = Val(ND)
 
     for patch in st.patches
-        C = patch.C
         rx, ry, rz = patch.rx, patch.ry, patch.rz
         nx, ny, nz = length(rx), length(ry), length(rz)
-        ix0 = first(rx) - 1
-        jy0 = first(ry) - 1
-        kz0 = first(rz) - 1
-        n_cells = nx * ny * nz
-
-        @_cpu_batch for cell_id in 1:n_cells
-            rem1 = cell_id - 1
-            ix = rem1 % nx + 1
-            rem2 = rem1 ÷ nx
-            jy = rem2 % ny + 1
-            kz = rem2 ÷ ny + 1
-            ig = ix0 + ix
-            jg = jy0 + jy
-            kg = kz0 + kz
-            cell_off = (cell_id - 1) * nn * nh
-            @inbounds for s in 1:nn
-                x, y, z = _node_xyz(grid, ξ, dx, ig, jg, kg, s)
-                r = _body_radius(x, y, z, body, Val(ND))
-                s_off = cell_off + (s - 1) * nh
-                if r <= rb
-                    if has_full_target
-                        for h in 1:nh
-                            val = Float64(C[s_off + h])
-                            targ = C_target[h]
-                            C[s_off + h] = FT(targ + f_core * (val - targ))
-                        end
-                    else
-                        for h in 1:nh
-                            val = Float64(C[s_off + h])
-                            if h == i000
-                                C[s_off + h] = FT(c0_target + f_core * (val - c0_target))
-                            else
-                                C[s_off + h] = FT(f_core * val)
-                            end
-                        end
-                    end
-                elseif tau_collar > 0.0 && r < rc && inv_span > 0.0
-                    w = 0.5 * (1.0 + cos(Float64(pi) * (r - rb) * inv_span))
-                    f_w = exp(-w * dt / tau_collar)
-                    if has_full_target
-                        for h in 1:nh
-                            val = Float64(C[s_off + h])
-                            targ = C_target[h]
-                            C[s_off + h] = FT(targ + f_w * (val - targ))
-                        end
-                    else
-                        for h in 1:nh
-                            val = Float64(C[s_off + h])
-                            if h == i000
-                                C[s_off + h] = FT(c0_target + f_w * (val - c0_target))
-                            else
-                                C[s_off + h] = FT(f_w * val)
-                            end
-                        end
-                    end
-                end
-            end
-        end
+        pr = _BodySpeciesParams{P}(
+            nx, ny, first(rx) - 1, first(ry) - 1, first(rz) - 1,
+            nn, nh, i000, plo, dx, center, ξ,
+            rb, rc, inv_span, f_core, dt, tau_collar, c0_target, has_full_target,
+        )
+        _apply_body_species_batch!(nx * ny * nz, patch.C, C_targ, pr, valND)
     end
     return nothing
 end

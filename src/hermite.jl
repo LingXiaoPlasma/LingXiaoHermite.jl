@@ -142,8 +142,16 @@ function build_fiber_streaming_matrices(
         u::SVector{3, FT},
         alpha::SVector{3, FT},
     ) where {FT <: AbstractFloat}
-    ap_fib = ntuple(d -> Matrix{FT}[build_streaming_matrices(L - 1, u[d], alpha[d])[1] for L in 1:M[d]], Val(3))
-    an_fib = ntuple(d -> Matrix{FT}[build_streaming_matrices(L - 1, u[d], alpha[d])[2] for L in 1:M[d]], Val(3))
+    ap_fib = ntuple(d -> Vector{Matrix{FT}}(undef, M[d]), Val(3))
+    an_fib = ntuple(d -> Vector{Matrix{FT}}(undef, M[d]), Val(3))
+    for d in 1:3
+        ud, αd = u[d], alpha[d]
+        for L in 1:M[d]
+            Ap, An, _ = build_streaming_matrices(L - 1, ud, αd)
+            ap_fib[d][L] = Ap
+            an_fib[d][L] = An
+        end
+    end
     return ap_fib, an_fib
 end
 
@@ -349,6 +357,31 @@ function maxwellian_hermite_coeff(
     return Float64(density) * cx * cy * cz
 end
 
+@inline function _step_hermite_psi(idx::Int, ξ::Float64, ψ0::Float64, prev::Float64, curr::Float64)
+    if idx == 1
+        return ψ0, 0.0, ψ0
+    elseif idx == 2
+        nxt = sqrt(2.0) * ξ * ψ0
+        return nxt, ψ0, nxt
+    else
+        k = idx - 1
+        nxt = sqrt(2.0 / k) * ξ * curr - sqrt((k - 1) / k) * prev
+        return nxt, curr, nxt
+    end
+end
+
+@inline function _fill_hermite_psi!(out::Vector{Float64}, ξ::Float64, M::Int)
+    M >= 1 || return out
+    ψ0 = exp(-ξ * ξ) * inv(sqrt(pi))
+    prev = 0.0
+    curr = ψ0
+    @inbounds for j in 1:M
+        ψ, prev, curr = _step_hermite_psi(j, ξ, ψ0, prev, curr)
+        out[j] = ψ
+    end
+    return out
+end
+
 """
     evaluate_vdf(C_slice, vx, vy, vz, sp::HermiteSpecies) -> Float64
 
@@ -365,7 +398,6 @@ function evaluate_vdf(
     ξz = (Float64(vz) - Float64(sp.u[3])) / Float64(sp.alpha[3])
     Mx, My, Mz = sp.M
     inv_sqrt_pi = inv(sqrt(pi))
-    sqrt2 = sqrt(2.0)
 
     ψx0 = exp(-ξx * ξx) * inv_sqrt_pi
     ψy0 = exp(-ξy * ξy) * inv_sqrt_pi
@@ -375,55 +407,17 @@ function evaluate_vdf(
     ψz_prev = 0.0
     ψz_curr = ψz0
     @inbounds for p in 1:Mz
-        ψz = if p == 1
-            ψz0
-        elseif p == 2
-            ψz_curr = sqrt2 * ξz * ψz0
-            ψz_prev = ψz0
-            ψz_curr
-        else
-            k = p - 1
-            ψz_next = sqrt(2.0 / k) * ξz * ψz_curr - sqrt((k - 1) / k) * ψz_prev
-            ψz_prev = ψz_curr
-            ψz_curr = ψz_next
-            ψz_curr
-        end
-
+        ψz, ψz_prev, ψz_curr = _step_hermite_psi(p, ξz, ψz0, ψz_prev, ψz_curr)
         s_m = 0.0
         ψy_prev = 0.0
         ψy_curr = ψy0
         for m in 1:My
-            ψy = if m == 1
-                ψy0
-            elseif m == 2
-                ψy_curr = sqrt2 * ξy * ψy0
-                ψy_prev = ψy0
-                ψy_curr
-            else
-                k = m - 1
-                ψy_next = sqrt(2.0 / k) * ξy * ψy_curr - sqrt((k - 1) / k) * ψy_prev
-                ψy_prev = ψy_curr
-                ψy_curr = ψy_next
-                ψy_curr
-            end
-
+            ψy, ψy_prev, ψy_curr = _step_hermite_psi(m, ξy, ψy0, ψy_prev, ψy_curr)
             s_n = 0.0
             ψx_prev = 0.0
             ψx_curr = ψx0
             for n in 1:Mx
-                ψx = if n == 1
-                    ψx0
-                elseif n == 2
-                    ψx_curr = sqrt2 * ξx * ψx0
-                    ψx_prev = ψx0
-                    ψx_curr
-                else
-                    k = n - 1
-                    ψx_next = sqrt(2.0 / k) * ξx * ψx_curr - sqrt((k - 1) / k) * ψx_prev
-                    ψx_prev = ψx_curr
-                    ψx_curr = ψx_next
-                    ψx_curr
-                end
+                ψx, ψx_prev, ψx_curr = _step_hermite_psi(n, ξx, ψx0, ψx_prev, ψx_curr)
                 s_n += Float64(C_slice[n, m, p]) * ψx
             end
             s_m += ψy * s_n
@@ -445,30 +439,9 @@ function evaluate_vdf(
     ξy = (Float64(vy) - Float64(sp.u[2])) / Float64(sp.alpha[2])
     ξz = (Float64(vz) - Float64(sp.u[3])) / Float64(sp.alpha[3])
 
-    inv_sqrt_pi = inv(sqrt(pi))
-    sqrt2 = sqrt(2.0)
-    @inline function _fill_psi!(out::Vector{Float64}, ξ::Float64, M::Int)
-        M >= 1 || return
-        p0 = exp(-ξ * ξ) * inv_sqrt_pi
-        out[1] = p0
-        M >= 2 || return
-        p1 = sqrt2 * ξ * p0
-        out[2] = p1
-        prev, curr = p0, p1
-        @inbounds for j in 3:M
-            k = j - 1
-            nxt = sqrt(2.0 / k) * ξ * curr - sqrt((k - 1) / k) * prev
-            out[j] = nxt
-            prev, curr = curr, nxt
-        end
-    end
-
-    ψx = Vector{Float64}(undef, Mx)
-    ψy = Vector{Float64}(undef, My)
-    ψz = Vector{Float64}(undef, Mz)
-    _fill_psi!(ψx, ξx, Mx)
-    _fill_psi!(ψy, ξy, My)
-    _fill_psi!(ψz, ξz, Mz)
+    ψx = _fill_hermite_psi!(Vector{Float64}(undef, Mx), ξx, Mx)
+    ψy = _fill_hermite_psi!(Vector{Float64}(undef, My), ξy, My)
+    ψz = _fill_hermite_psi!(Vector{Float64}(undef, Mz), ξz, Mz)
 
     val = 0.0
     @inbounds for h in 1:mt.n_modes

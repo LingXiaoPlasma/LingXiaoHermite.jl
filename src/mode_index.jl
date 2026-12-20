@@ -160,41 +160,25 @@ function build_mode_table(ms::AbstractModeIndexSet)::SparseModeTable
         mn_yx[h] = _lk(n + 1, m - 1, p)
     end
 
-    fibers_x = Vector{Int}[]
-    for p in 0:Nv[3], m in 0:Nv[2]
-        _lk(0, m, p) == 0 && continue
-        fib = Int[]
-        for n in 0:Nv[1]
-            idx = _lk(n, m, p)
-            idx == 0 && break
-            push!(fib, idx)
+    function _build_axis_fibers(ax::Int)
+        fibs = Vector{Int}[]
+        ax1, ax2 = ax == 1 ? (2, 3) : (ax == 2 ? (1, 3) : (1, 2))
+        for k2 in 0:Nv[ax2], k1 in 0:Nv[ax1]
+            idx0 = ax == 1 ? _lk(0, k1, k2) : (ax == 2 ? _lk(k1, 0, k2) : _lk(k1, k2, 0))
+            idx0 == 0 && continue
+            fib = Int[]
+            for ka in 0:Nv[ax]
+                idx = ax == 1 ? _lk(ka, k1, k2) : (ax == 2 ? _lk(k1, ka, k2) : _lk(k1, k2, ka))
+                idx == 0 && break
+                push!(fib, idx)
+            end
+            !isempty(fib) && push!(fibs, fib)
         end
-        !isempty(fib) && push!(fibers_x, fib)
+        return fibs
     end
-
-    fibers_y = Vector{Int}[]
-    for p in 0:Nv[3], n in 0:Nv[1]
-        _lk(n, 0, p) == 0 && continue
-        fib = Int[]
-        for m in 0:Nv[2]
-            idx = _lk(n, m, p)
-            idx == 0 && break
-            push!(fib, idx)
-        end
-        !isempty(fib) && push!(fibers_y, fib)
-    end
-
-    fibers_z = Vector{Int}[]
-    for m in 0:Nv[2], n in 0:Nv[1]
-        _lk(n, m, 0) == 0 && continue
-        fib = Int[]
-        for p in 0:Nv[3]
-            idx = _lk(n, m, p)
-            idx == 0 && break
-            push!(fib, idx)
-        end
-        !isempty(fib) && push!(fibers_z, fib)
-    end
+    fibers_x = _build_axis_fibers(1)
+    fibers_y = _build_axis_fibers(2)
+    fibers_z = _build_axis_fibers(3)
 
     return SparseModeTable(
         nm, Nv, M, modes, lookup,

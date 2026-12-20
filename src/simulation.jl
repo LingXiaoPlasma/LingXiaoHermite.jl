@@ -38,6 +38,83 @@ mutable struct HermiteSimulation{ND, FT <: AbstractFloat, P, M, M64, U <: Abstra
     const timer::TimerOutput
 end
 
+struct _SimConfig{ND, U <: AbstractUnitSystem}
+    cfl::Float64
+    wpe_wce::Float64
+    stepper::Symbol
+    maxwell_flux::Symbol
+    bc_type::Symbol
+    adaptive_dt::Bool
+    rtol::Float64
+    atol::Float64
+    glm_ch::Float64
+    glm_cr::Float64
+    glm_ce::Float64
+    glm_ce_cr::Float64
+    bc_config::Union{Nothing, BoundaryConfig{ND}}
+    body::Union{Nothing, BodyConfig}
+    chunk_h::Int
+    units::U
+end
+
+function _finalize_hermite_simulation(
+        grid::HermiteGrid{ND},
+        basis::GLLBasis{P, FT, M},
+        basis_f64::GLLBasis{P, Float64, M64},
+        fields::MaxwellFields{ND},
+        states::Vector{SS},
+        ::Type{ArrT},
+        cfg::_SimConfig{ND, U},
+    ) where {ND, FT <: AbstractFloat, P, M, M64, U <: AbstractUnitSystem, SS <: AbstractSpeciesState{ND, FT}, ArrT <: AbstractArray{FT}}
+    sim = HermiteSimulation{ND, FT, P, M, M64, U, SS, ArrT}(
+        grid, basis, basis_f64, fields, states,
+        0.0, 0, 0.0, cfg.cfl, cfg.wpe_wce,
+        cfg.stepper, cfg.maxwell_flux, cfg.bc_type, cfg.adaptive_dt,
+        cfg.rtol, cfg.atol, cfg.glm_ch, cfg.glm_cr, cfg.glm_ce, cfg.glm_ce_cr,
+        cfg.bc_config, cfg.body,
+        cfg.chunk_h, cfg.units, RKStageCache{FT, ArrT}(), TimerOutput(),
+    )
+    sim.dt = compute_cfl_dt(sim)
+    return sim
+end
+
+function _build_sparse_cpu_sim(grid, basis, basis_f64, fields, species, cfg)
+    ND = ndim_spatial(grid)
+    FT = eltype(species[1].u)
+    states = SparseSpeciesState{ND, FT, Array{FT, 5}, Array{FT, 4}}[
+        _cpu_make_sparse_species_state(grid, sp, cfg.chunk_h) for sp in species
+    ]
+    return _finalize_hermite_simulation(grid, basis, basis_f64, fields, states, Array{FT, 5}, cfg)
+end
+
+function _build_mixed_cpu_sim(grid, basis, basis_f64, fields, species, cfg)
+    ND = ndim_spatial(grid)
+    FT = eltype(species[1].u)
+    states = AbstractSpeciesState{ND, FT}[_make_species_state(grid, sp; chunk_h = cfg.chunk_h) for sp in species]
+    return _finalize_hermite_simulation(grid, basis, basis_f64, fields, states, AbstractArray{FT}, cfg)
+end
+
+function _build_gpu_sim(grid, basis, basis_f64, fields, species, all_dense::Bool, all_sparse::Bool, cfg)
+    ND = ndim_spatial(grid)
+    FT = eltype(species[1].u)
+    chunk_h = cfg.chunk_h
+    if all_dense
+        st1 = _gpu_make_species_state(grid, species[1], chunk_h)
+        ST = typeof(st1)
+        states = ST[i == 1 ? st1 : _gpu_make_species_state(grid, species[i], chunk_h) for i in eachindex(species)]
+        ArrT = fieldtype(eltype(st1.patches), :C)
+    elseif all_sparse
+        st1 = _gpu_make_sparse_species_state(grid, species[1], chunk_h)
+        ST = typeof(st1)
+        states = ST[i == 1 ? st1 : _gpu_make_sparse_species_state(grid, species[i], chunk_h) for i in eachindex(species)]
+        ArrT = fieldtype(eltype(st1.patches), :C)
+    else
+        states = AbstractSpeciesState{ND, FT}[_make_species_state(grid, sp; chunk_h = chunk_h) for sp in species]
+        ArrT = AbstractArray{FT}
+    end
+    return _finalize_hermite_simulation(grid, basis, basis_f64, fields, states, ArrT, cfg)
+end
+
 function HermiteSimulation(
         grid::HermiteGrid{ND};
         species::Vector{HermiteSpecies{FT}},
@@ -82,53 +159,34 @@ function HermiteSimulation(
     fields = MaxwellFields(grid)
     all_dense = all(sp -> sp.mode_table === nothing, species)
     all_sparse = all(sp -> sp.mode_table !== nothing, species)
-    if grid.is_gpu
-        if all_dense
-            st1 = _gpu_make_species_state(grid, species[1], chunk_h)
-            ST = typeof(st1)
-            states = ST[i == 1 ? st1 : _gpu_make_species_state(grid, species[i], chunk_h) for i in eachindex(species)]
-            ArrT = fieldtype(eltype(st1.patches), :C)
-        elseif all_sparse
-            st1 = _gpu_make_sparse_species_state(grid, species[1], chunk_h)
-            ST = typeof(st1)
-            states = ST[i == 1 ? st1 : _gpu_make_sparse_species_state(grid, species[i], chunk_h) for i in eachindex(species)]
-            ArrT = fieldtype(eltype(st1.patches), :C)
-        else
-            states = AbstractSpeciesState{ND, FT}[_make_species_state(grid, sp; chunk_h = chunk_h) for sp in species]
-            ArrT = AbstractArray{FT}
-        end
-    else
-        if all_dense
-            states = SpeciesState{ND, FT, Array{FT, 7}, Array{FT, 6}}[
-                _cpu_make_species_state(grid, sp, chunk_h) for sp in species
-            ]
-            ArrT = Array{FT, 7}
-        elseif all_sparse
-            states = SparseSpeciesState{ND, FT, Array{FT, 5}, Array{FT, 4}}[
-                _cpu_make_sparse_species_state(grid, sp, chunk_h) for sp in species
-            ]
-            ArrT = Array{FT, 5}
-        else
-            states = AbstractSpeciesState{ND, FT}[_make_species_state(grid, sp; chunk_h = chunk_h) for sp in species]
-            ArrT = AbstractArray{FT}
-        end
-    end
-    SS = eltype(states)
-
     bc_typed = bc_config === nothing ? nothing :
         (bc_config isa BoundaryConfig{ND} ? bc_config : throw(ArgumentError("bc_config dimension mismatch")))
-
-    sim = HermiteSimulation{ND, FT, P, typeof(basis.D), typeof(basis_f64.D), typeof(units), SS, ArrT}(
-        grid, basis, basis_f64, fields, states,
-        0.0, 0, 0.0, Float64(cfl), Float64(wpe_wce),
+    cfg = _SimConfig{ND, typeof(units)}(
+        Float64(cfl), Float64(wpe_wce),
         stepper, maxwell_flux, bc_type, adaptive_dt,
         Float64(rtol), Float64(atol),
         Float64(glm_ch), Float64(glm_cr), Float64(glm_ce), Float64(glm_ce_cr),
-        bc_typed, body,
-        chunk_h, units, RKStageCache{FT, ArrT}(), TimerOutput(),
+        bc_typed, body, chunk_h, units,
     )
-    sim.dt = compute_cfl_dt(sim)
-    return sim
+
+    if !grid.is_gpu && all_dense
+        states = SpeciesState{ND, FT, Array{FT, 7}, Array{FT, 6}}[
+            _cpu_make_species_state(grid, sp, chunk_h) for sp in species
+        ]
+        return _finalize_hermite_simulation(grid, basis, basis_f64, fields, states, Array{FT, 7}, cfg)
+    elseif !grid.is_gpu && all_sparse
+        return (Base.inferencebarrier(_build_sparse_cpu_sim)::Function)(
+            grid, basis, basis_f64, fields, species, cfg,
+        )
+    elseif !grid.is_gpu
+        return (Base.inferencebarrier(_build_mixed_cpu_sim)::Function)(
+            grid, basis, basis_f64, fields, species, cfg,
+        )
+    else
+        return (Base.inferencebarrier(_build_gpu_sim)::Function)(
+            grid, basis, basis_f64, fields, species, all_dense, all_sparse, cfg,
+        )
+    end
 end
 
 function HermiteSimulation(;
@@ -203,11 +261,6 @@ function LingXiaoBase.reallocate_fields!(sim::HermiteSimulation)
     return sim
 end
 
-"""
-    step!(sim::HermiteSimulation; dt = nothing, ext_em_bc_cb = nothing, ext_trace_bc_cb = nothing, rhs_post_cb = nothing, active_mask = nothing) -> Float64
-
-Advance `sim` by a single time step using `sim.stepper`.
-"""
 function apply_local_maxwellian_collisions!(
         sim::HermiteSimulation,
         dt::Real;
@@ -226,6 +279,75 @@ function apply_local_maxwellian_collisions!(
     return nothing
 end
 
+# Lazy zero-alloc stepper entry points (dt_use passed via sim.rk_cache.step_dt[],
+# dt_next stored in sim.dt) so calling `step!(sim)` compiles ONLY the active stepper
+# instead of all 6 integrators + optional collisions/body handlers.
+function _step_entry_ssprk3!(sim, ext_em_bc_cb, ext_trace_bc_cb, rhs_post_cb, active_mask)
+    sim.dt = ssprk3_step!(
+        sim, sim.rk_cache.step_dt[];
+        ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb,
+        rhs_post_cb = rhs_post_cb, active_mask = active_mask,
+    )
+    return nothing
+end
+
+function _step_entry_bs32!(sim, ext_em_bc_cb, ext_trace_bc_cb, rhs_post_cb, active_mask)
+    sim.dt = bs32_step!(
+        sim, sim.rk_cache.step_dt[];
+        adaptive = sim.adaptive_dt, rtol = sim.rtol, atol = sim.atol,
+        ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb,
+        rhs_post_cb = rhs_post_cb, active_mask = active_mask,
+    )
+    return nothing
+end
+
+function _step_entry_rk4!(sim, ext_em_bc_cb, ext_trace_bc_cb, rhs_post_cb, active_mask)
+    sim.dt = rk4_step!(
+        sim, sim.rk_cache.step_dt[];
+        ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb,
+        rhs_post_cb = rhs_post_cb, active_mask = active_mask,
+    )
+    return nothing
+end
+
+function _step_entry_rkf45!(sim, ext_em_bc_cb, ext_trace_bc_cb, rhs_post_cb, active_mask)
+    sim.dt = rkf45_step!(
+        sim, sim.rk_cache.step_dt[];
+        adaptive = sim.adaptive_dt, rtol = sim.rtol, atol = sim.atol,
+        ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb,
+        rhs_post_cb = rhs_post_cb, active_mask = active_mask,
+    )
+    return nothing
+end
+
+function _step_entry_imex_ars222!(sim, ext_em_bc_cb, ext_trace_bc_cb, rhs_post_cb, active_mask)
+    sim.dt = imex_ars222_step!(
+        sim, sim.rk_cache.step_dt[];
+        ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb,
+        rhs_post_cb = rhs_post_cb, active_mask = active_mask,
+    )
+    return nothing
+end
+
+function _step_entry_strang_imex!(sim, ext_em_bc_cb, ext_trace_bc_cb, rhs_post_cb, active_mask)
+    sim.dt = strang_imex_step!(
+        sim, sim.rk_cache.step_dt[];
+        ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb,
+        rhs_post_cb = rhs_post_cb, active_mask = active_mask,
+    )
+    return nothing
+end
+
+function _step_entry_lm_collisions!(sim, active_mask)
+    apply_local_maxwellian_collisions!(sim, 0.5 * sim.rk_cache.step_dt[]; active_mask = active_mask)
+    return nothing
+end
+
+function _step_entry_body_post!(sim, body)
+    apply_body_post_step!(sim, body, sim.rk_cache.step_dt[])
+    return nothing
+end
+
 function _step_impl!(
         sim::HermiteSimulation,
         dt::Union{Nothing, Real},
@@ -235,35 +357,50 @@ function _step_impl!(
         active_mask::Union{Nothing, AMReX.JliMultiFab},
     )::Float64
     dt_use = dt === nothing ? (sim.dt > 0.0 ? sim.dt : compute_cfl_dt(sim)) : Float64(dt)
-    has_lm = any(st -> st.species.collisions isa LocalMaxwellianCollisions, sim.species_states)
-    if has_lm
-        apply_local_maxwellian_collisions!(sim, 0.5 * dt_use; active_mask = active_mask)
+    sim.rk_cache.step_dt[] = dt_use
+    has_lm = false
+    for st in sim.species_states
+        if st.species.collisions isa LocalMaxwellianCollisions
+            has_lm = true
+            break
+        end
     end
-    if sim.stepper === :ssprk3
-        dt_next = ssprk3_step!(sim, dt_use; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb, active_mask = active_mask)
-    elseif sim.stepper === :bs32
-        dt_next = bs32_step!(sim, dt_use; adaptive = sim.adaptive_dt, rtol = sim.rtol, atol = sim.atol, ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb, active_mask = active_mask)
-    elseif sim.stepper === :rk4
-        dt_next = rk4_step!(sim, dt_use; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb, active_mask = active_mask)
-    elseif sim.stepper === :rkf45
-        dt_next = rkf45_step!(sim, dt_use; adaptive = sim.adaptive_dt, rtol = sim.rtol, atol = sim.atol, ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb, active_mask = active_mask)
-    elseif sim.stepper === :imex_ars222
-        dt_next = imex_ars222_step!(sim, dt_use; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb, active_mask = active_mask)
-    elseif sim.stepper === :strang_imex
-        dt_next = strang_imex_step!(sim, dt_use; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb, active_mask = active_mask)
+    if has_lm
+        _cold_call!(_step_entry_lm_collisions!, sim, active_mask)
+    end
+    stepper = sim.stepper
+    if stepper === :ssprk3
+        _cold_call!(_step_entry_ssprk3!, sim, ext_em_bc_cb, ext_trace_bc_cb, rhs_post_cb, active_mask)
+    elseif stepper === :bs32
+        _cold_call!(_step_entry_bs32!, sim, ext_em_bc_cb, ext_trace_bc_cb, rhs_post_cb, active_mask)
+    elseif stepper === :rk4
+        _cold_call!(_step_entry_rk4!, sim, ext_em_bc_cb, ext_trace_bc_cb, rhs_post_cb, active_mask)
+    elseif stepper === :rkf45
+        _cold_call!(_step_entry_rkf45!, sim, ext_em_bc_cb, ext_trace_bc_cb, rhs_post_cb, active_mask)
+    elseif stepper === :imex_ars222
+        _cold_call!(_step_entry_imex_ars222!, sim, ext_em_bc_cb, ext_trace_bc_cb, rhs_post_cb, active_mask)
+    elseif stepper === :strang_imex
+        _cold_call!(_step_entry_strang_imex!, sim, ext_em_bc_cb, ext_trace_bc_cb, rhs_post_cb, active_mask)
     else
-        throw(ArgumentError("Unsupported stepper :$(sim.stepper)"))
+        throw(ArgumentError("Unsupported stepper :$stepper"))
     end
     if has_lm
-        apply_local_maxwellian_collisions!(sim, 0.5 * dt_use; active_mask = active_mask)
+        sim.rk_cache.step_dt[] = dt_use
+        _cold_call!(_step_entry_lm_collisions!, sim, active_mask)
     end
-    if sim.body !== nothing
-        apply_body_post_step!(sim, sim.body, dt_use)
+    body = sim.body
+    if body !== nothing
+        sim.rk_cache.step_dt[] = dt_use
+        _cold_call!(_step_entry_body_post!, sim, body)
     end
-    sim.dt = dt_next
-    return dt_next
+    return sim.dt
 end
 
+"""
+    step!(sim::HermiteSimulation; dt = nothing, ext_em_bc_cb = nothing, ext_trace_bc_cb = nothing, rhs_post_cb = nothing, active_mask = nothing) -> Float64
+
+Advance `sim` by a single time step using `sim.stepper`.
+"""
 function LingXiaoBase.step!(
         sim::HermiteSimulation;
         dt::Union{Nothing, Real} = nothing,
@@ -272,12 +409,9 @@ function LingXiaoBase.step!(
         rhs_post_cb = nothing,
         active_mask::Union{Nothing, AMReX.JliMultiFab} = nothing,
     )::Float64
-    if sim.grid.is_gpu
-        return _with_gpu_stream(sim.grid; sync_on_exit = true) do
-            _step_impl!(sim, dt, ext_em_bc_cb, ext_trace_bc_cb, rhs_post_cb, active_mask)
-        end
+    return _run_step_with_stream(sim) do
+        _step_impl!(sim, dt, ext_em_bc_cb, ext_trace_bc_cb, rhs_post_cb, active_mask)
     end
-    return _step_impl!(sim, dt, ext_em_bc_cb, ext_trace_bc_cb, rhs_post_cb, active_mask)
 end
 
 """
@@ -387,55 +521,36 @@ function init_fields!(
     return sim
 end
 
-function _init_maxwellian_patch!(
-        C::Array{FT, 7},
-        cx::Vector{Float64},
-        cy::Vector{Float64},
-        cz::Vector{Float64},
-        grid::HermiteGrid{ND},
-        ξ::SVector{P, Float64},
-        dx::NTuple{3, Float64},
-        rx::UnitRange{Int},
-        ry::UnitRange{Int},
-        rz::UnitRange{Int},
-        sp::HermiteSpecies{FT},
-        dens_f::FD,
-        vx_f::FVX,
-        vy_f::FVY,
-        vz_f::FVZ,
-        vtx_f::FTX,
-        vty_f::FTY,
-        vtz_f::FTZ,
-    ) where {ND, FT <: AbstractFloat, P, FD, FVX, FVY, FVZ, FTX, FTY, FTZ}
-    Mx, My, Mz = sp.M
-    nn = P^ND
-    nx, ny, nz = length(rx), length(ry), length(rz)
-    ux, uy, uz = Float64(sp.u[1]), Float64(sp.u[2]), Float64(sp.u[3])
-    αx, αy, αz = Float64(sp.alpha[1]), Float64(sp.alpha[2]), Float64(sp.alpha[3])
-
-    @inbounds for kz in 1:nz, jy in 1:ny, ix in 1:nx
-        ig = first(rx) + ix - 1
-        jg = first(ry) + jy - 1
-        kg = first(rz) + kz - 1
-        for s in 1:nn
-            x, y, z = _node_xyz(grid, ξ, dx, ig, jg, kg, s)
-            dens = _eval_spatial(dens_f, x, y, z)
-            _fill_maxwellian_1d_coeffs!(cx, Mx, _eval_spatial(vx_f, x, y, z), _eval_spatial(vtx_f, x, y, z), ux, αx)
-            _fill_maxwellian_1d_coeffs!(cy, My, _eval_spatial(vy_f, x, y, z), _eval_spatial(vty_f, x, y, z), uy, αy)
-            _fill_maxwellian_1d_coeffs!(cz, Mz, _eval_spatial(vz_f, x, y, z), _eval_spatial(vtz_f, x, y, z), uz, αz)
-            for p in 1:Mz, m in 1:My
-                d_cp_cm = dens * cz[p] * cy[m]
-                for n in 1:Mx
-                    C[n, m, p, s, ix, jy, kz] = FT(d_cp_cm * cx[n])
-                end
-            end
+@inline function _write_maxwellian_node!(
+        C::Array{FT, 7}, ::Nothing, s::Int, ix::Int, jy::Int, kz::Int,
+        dens::Float64, cx::Vector{Float64}, cy::Vector{Float64}, cz::Vector{Float64},
+        Mx::Int, My::Int, Mz::Int,
+    ) where {FT <: AbstractFloat}
+    @inbounds for p in 1:Mz, m in 1:My
+        d_cp_cm = dens * cz[p] * cy[m]
+        for n in 1:Mx
+            C[n, m, p, s, ix, jy, kz] = FT(d_cp_cm * cx[n])
         end
     end
     return nothing
 end
 
+@inline function _write_maxwellian_node!(
+        C::Array{FT, 5}, tbl::SparseModeTable, s::Int, ix::Int, jy::Int, kz::Int,
+        dens::Float64, cx::Vector{Float64}, cy::Vector{Float64}, cz::Vector{Float64},
+        ::Int, ::Int, ::Int,
+    ) where {FT <: AbstractFloat}
+    modes = tbl.modes
+    @inbounds for h in 1:tbl.n_modes
+        n, m, p = modes[h]
+        C[h, s, ix, jy, kz] = FT(dens * cz[p + 1] * cy[m + 1] * cx[n + 1])
+    end
+    return nothing
+end
+
 function _init_maxwellian_patch!(
-        C::Array{FT, 5},
+        C::Array{FT},
+        tbl::Union{Nothing, SparseModeTable},
         cx::Vector{Float64},
         cy::Vector{Float64},
         cz::Vector{Float64},
@@ -446,7 +561,6 @@ function _init_maxwellian_patch!(
         ry::UnitRange{Int},
         rz::UnitRange{Int},
         sp::HermiteSpecies{FT},
-        tbl::SparseModeTable,
         dens_f::FD,
         vx_f::FVX,
         vy_f::FVY,
@@ -460,8 +574,6 @@ function _init_maxwellian_patch!(
     nx, ny, nz = length(rx), length(ry), length(rz)
     ux, uy, uz = Float64(sp.u[1]), Float64(sp.u[2]), Float64(sp.u[3])
     αx, αy, αz = Float64(sp.alpha[1]), Float64(sp.alpha[2]), Float64(sp.alpha[3])
-    nm = tbl.n_modes
-    modes = tbl.modes
 
     @inbounds for kz in 1:nz, jy in 1:ny, ix in 1:nx
         ig = first(rx) + ix - 1
@@ -473,10 +585,7 @@ function _init_maxwellian_patch!(
             _fill_maxwellian_1d_coeffs!(cx, Mx, _eval_spatial(vx_f, x, y, z), _eval_spatial(vtx_f, x, y, z), ux, αx)
             _fill_maxwellian_1d_coeffs!(cy, My, _eval_spatial(vy_f, x, y, z), _eval_spatial(vty_f, x, y, z), uy, αy)
             _fill_maxwellian_1d_coeffs!(cz, Mz, _eval_spatial(vz_f, x, y, z), _eval_spatial(vtz_f, x, y, z), uz, αz)
-            for h in 1:nm
-                n, m, p = modes[h]
-                C[h, s, ix, jy, kz] = FT(dens * cz[p + 1] * cy[m + 1] * cx[n + 1])
-            end
+            _write_maxwellian_node!(C, tbl, s, ix, jy, kz, dens, cx, cy, cz, Mx, My, Mz)
         end
     end
     return nothing
@@ -508,39 +617,21 @@ function init_maxwellian!(
     vTx_f = vTx === nothing ? Float64(sp.alpha[1]) / sqrt(2.0) : vTx
     vTy_f = vTy === nothing ? Float64(sp.alpha[2]) / sqrt(2.0) : vTy
     vTz_f = vTz === nothing ? Float64(sp.alpha[3]) / sqrt(2.0) : vTz
+    tbl = st isa SparseSpeciesState ? st.table : nothing
 
-    if st isa SpeciesState
-        for patch in st.patches
-            if grid.is_gpu
-                C_host = Array{FT, 7}(undef, size(patch.C))
-                _init_maxwellian_patch!(
-                    C_host, cx, cy, cz, grid, ξ, dx, patch.rx, patch.ry, patch.rz, sp,
-                    density, Vx, Vy, Vz, vTx_f, vTy_f, vTz_f,
-                )
-                copyto!(patch.C, C_host)
-            else
-                _init_maxwellian_patch!(
-                    patch.C, cx, cy, cz, grid, ξ, dx, patch.rx, patch.ry, patch.rz, sp,
-                    density, Vx, Vy, Vz, vTx_f, vTy_f, vTz_f,
-                )
-            end
-        end
-    else
-        tbl = st.table
-        for patch in st.patches
-            if grid.is_gpu
-                C_host = Array{FT, 5}(undef, size(patch.C))
-                _init_maxwellian_patch!(
-                    C_host, cx, cy, cz, grid, ξ, dx, patch.rx, patch.ry, patch.rz, sp, tbl,
-                    density, Vx, Vy, Vz, vTx_f, vTy_f, vTz_f,
-                )
-                copyto!(patch.C, C_host)
-            else
-                _init_maxwellian_patch!(
-                    patch.C, cx, cy, cz, grid, ξ, dx, patch.rx, patch.ry, patch.rz, sp, tbl,
-                    density, Vx, Vy, Vz, vTx_f, vTy_f, vTz_f,
-                )
-            end
+    for patch in st.patches
+        if grid.is_gpu
+            C_host = Array{FT}(undef, size(patch.C))
+            _init_maxwellian_patch!(
+                C_host, tbl, cx, cy, cz, grid, ξ, dx, patch.rx, patch.ry, patch.rz, sp,
+                density, Vx, Vy, Vz, vTx_f, vTy_f, vTz_f,
+            )
+            copyto!(patch.C, C_host)
+        else
+            _init_maxwellian_patch!(
+                patch.C, tbl, cx, cy, cz, grid, ξ, dx, patch.rx, patch.ry, patch.rz, sp,
+                density, Vx, Vy, Vz, vTx_f, vTy_f, vTz_f,
+            )
         end
     end
     sim.rk_cache.fsal_valid[] = false
@@ -595,6 +686,37 @@ function reverse_time_state!(sim::HermiteSimulation)
     return sim
 end
 
+@inline function _apply_basis_transform_3d!(
+        buf1::Array{Float64, 3}, buf2::Array{Float64, 3}, src::Array{Float64, 3},
+        Tx::Matrix{Float64}, Ty::Matrix{Float64}, Tz::Matrix{Float64},
+        Mx::Int, My::Int, Mz::Int,
+    )
+    @inbounds begin
+        for p in 1:Mz, m in 1:My, n2 in 1:Mx
+            acc = 0.0
+            for n1 in 1:Mx
+                acc += Tx[n2, n1] * src[n1, m, p]
+            end
+            buf1[n2, m, p] = acc
+        end
+        for p in 1:Mz, m2 in 1:My, n in 1:Mx
+            acc = 0.0
+            for m1 in 1:My
+                acc += Ty[m2, m1] * buf1[n, m1, p]
+            end
+            buf2[n, m2, p] = acc
+        end
+        for p2 in 1:Mz, m in 1:My, n in 1:Mx
+            acc = 0.0
+            for p1 in 1:Mz
+                acc += Tz[p2, p1] * buf2[n, m, p1]
+            end
+            buf1[n, m, p2] = acc
+        end
+    end
+    return nothing
+end
+
 """
     remap_species_basis!(sim::HermiteSimulation, sp_idx::Int, u_new::NTuple{3, Real}, alpha_new::NTuple{3, Real})
 
@@ -615,6 +737,7 @@ function remap_species_basis!(
     Ty = hermite_basis_transform_matrix(My, sp.u[2], sp.alpha[2], u_new[2], alpha_new[2], Float64)
     Tz = hermite_basis_transform_matrix(Mz, sp.u[3], sp.alpha[3], u_new[3], alpha_new[3], Float64)
 
+    buf0 = zeros(Float64, Mx, My, Mz)
     buf1 = zeros(Float64, Mx, My, Mz)
     buf2 = zeros(Float64, Mx, My, Mz)
     if sim.grid.is_gpu
@@ -625,26 +748,12 @@ function remap_species_basis!(
             nx, ny, nz = length(patch.rx), length(patch.ry), length(patch.rz)
             nn = patch.n_nodes
             @inbounds for kz in 1:nz, jy in 1:ny, ix in 1:nx, s in 1:nn
-                for p in 1:Mz, m in 1:My, n2 in 1:Mx
-                    acc = 0.0
-                    for n1 in 1:Mx
-                        acc += Tx[n2, n1] * Float64(C[n1, m, p, s, ix, jy, kz])
-                    end
-                    buf1[n2, m, p] = acc
+                for p in 1:Mz, m in 1:My, n in 1:Mx
+                    buf0[n, m, p] = Float64(C[n, m, p, s, ix, jy, kz])
                 end
-                for p in 1:Mz, m2 in 1:My, n in 1:Mx
-                    acc = 0.0
-                    for m1 in 1:My
-                        acc += Ty[m2, m1] * buf1[n, m1, p]
-                    end
-                    buf2[n, m2, p] = acc
-                end
-                for p2 in 1:Mz, m in 1:My, n in 1:Mx
-                    acc = 0.0
-                    for p1 in 1:Mz
-                        acc += Tz[p2, p1] * buf2[n, m, p1]
-                    end
-                    C[n, m, p2, s, ix, jy, kz] = FT(acc)
+                _apply_basis_transform_3d!(buf1, buf2, buf0, Tx, Ty, Tz, Mx, My, Mz)
+                for p in 1:Mz, m in 1:My, n in 1:Mx
+                    C[n, m, p, s, ix, jy, kz] = FT(buf1[n, m, p])
                 end
             end
         end
@@ -652,7 +761,6 @@ function remap_species_basis!(
         tbl = st.table
         modes = tbl.modes
         nm = tbl.n_modes
-        buf0 = zeros(Float64, Mx, My, Mz)
         for patch in st.patches
             C = patch.C
             nx, ny, nz = length(patch.rx), length(patch.ry), length(patch.rz)
@@ -663,27 +771,7 @@ function remap_species_basis!(
                     n, m, p = modes[h]
                     buf0[n + 1, m + 1, p + 1] = Float64(C[h, s, ix, jy, kz])
                 end
-                for p in 1:Mz, m in 1:My, n2 in 1:Mx
-                    acc = 0.0
-                    for n1 in 1:Mx
-                        acc += Tx[n2, n1] * buf0[n1, m, p]
-                    end
-                    buf1[n2, m, p] = acc
-                end
-                for p in 1:Mz, m2 in 1:My, n in 1:Mx
-                    acc = 0.0
-                    for m1 in 1:My
-                        acc += Ty[m2, m1] * buf1[n, m1, p]
-                    end
-                    buf2[n, m2, p] = acc
-                end
-                for p2 in 1:Mz, m in 1:My, n in 1:Mx
-                    acc = 0.0
-                    for p1 in 1:Mz
-                        acc += Tz[p2, p1] * buf2[n, m, p1]
-                    end
-                    buf1[n, m, p2] = acc
-                end
+                _apply_basis_transform_3d!(buf1, buf2, buf0, Tx, Ty, Tz, Mx, My, Mz)
                 for h in 1:nm
                     n, m, p = modes[h]
                     C[h, s, ix, jy, kz] = FT(buf1[n + 1, m + 1, p + 1])
@@ -747,53 +835,44 @@ function adapt_hermite_basis!(
         if grid.is_gpu
             loc_N, loc_vx, loc_vy, loc_vz, loc_v2x, loc_v2y, loc_v2z =
                 _gpu_species_basis_moments(grid, st, w_sp, vol_x)
-        elseif st isa SpeciesState
-            for patch in st.patches
-                C = patch.C
-                nx, ny, nz = length(patch.rx), length(patch.ry), length(patch.rz)
-                @inbounds for kz in 1:nz, jy in 1:ny, ix in 1:nx, s in 1:nn
-                    ws = w_sp[s] * vol_x * αvol
-                    c000 = Float64(C[1, 1, 1, s, ix, jy, kz])
-                    c100 = Mx >= 2 ? Float64(C[2, 1, 1, s, ix, jy, kz]) : 0.0
-                    c010 = My >= 2 ? Float64(C[1, 2, 1, s, ix, jy, kz]) : 0.0
-                    c001 = Mz >= 2 ? Float64(C[1, 1, 2, s, ix, jy, kz]) : 0.0
-                    c200 = Mx >= 3 ? Float64(C[3, 1, 1, s, ix, jy, kz]) : 0.0
-                    c020 = My >= 3 ? Float64(C[1, 3, 1, s, ix, jy, kz]) : 0.0
-                    c002 = Mz >= 3 ? Float64(C[1, 1, 3, s, ix, jy, kz]) : 0.0
-
-                    loc_N += ws * c000
-                    loc_vx += ws * (ux * c000 + αx * inv_sqrt2 * c100)
-                    loc_vy += ws * (uy * c000 + αy * inv_sqrt2 * c010)
-                    loc_vz += ws * (uz * c000 + αz * inv_sqrt2 * c001)
-                    loc_v2x += ws * ((ux * ux + 0.5 * αx * αx) * c000 + sqrt2 * ux * αx * c100 + αx * αx * inv_sqrt2 * c200)
-                    loc_v2y += ws * ((uy * uy + 0.5 * αy * αy) * c000 + sqrt2 * uy * αy * c010 + αy * αy * inv_sqrt2 * c020)
-                    loc_v2z += ws * ((uz * uz + 0.5 * αz * αz) * c000 + sqrt2 * uz * αz * c001 + αz * αz * inv_sqrt2 * c002)
-                end
-            end
         else
-            tbl = st.table
-            i000, i100, i010, i001 = tbl.idx_000, tbl.idx_100, tbl.idx_010, tbl.idx_001
-            i200, i020, i002 = tbl.idx_200, tbl.idx_020, tbl.idx_002
+            mi = _moment_indices(st)
+            stride = mi.nh
+            i000, i100, i010, i001 = mi.i000, mi.i100, mi.i010, mi.i001
+            i200, i020, i002 = mi.i200, mi.i020, mi.i002
+            ux2_a = ux * ux + 0.5 * αx * αx
+            uy2_a = uy * uy + 0.5 * αy * αy
+            uz2_a = uz * uz + 0.5 * αz * αz
+            s2_uxa = sqrt2 * ux * αx
+            s2_uya = sqrt2 * uy * αy
+            s2_uza = sqrt2 * uz * αz
+            a2_x = αx * αx * inv_sqrt2
+            a2_y = αy * αy * inv_sqrt2
+            a2_z = αz * αz * inv_sqrt2
             for patch in st.patches
                 C = patch.C
-                nx, ny, nz = length(patch.rx), length(patch.ry), length(patch.rz)
-                @inbounds for kz in 1:nz, jy in 1:ny, ix in 1:nx, s in 1:nn
-                    ws = w_sp[s] * vol_x * αvol
-                    c000 = i000 > 0 ? Float64(C[i000, s, ix, jy, kz]) : 0.0
-                    c100 = i100 > 0 ? Float64(C[i100, s, ix, jy, kz]) : 0.0
-                    c010 = i010 > 0 ? Float64(C[i010, s, ix, jy, kz]) : 0.0
-                    c001 = i001 > 0 ? Float64(C[i001, s, ix, jy, kz]) : 0.0
-                    c200 = i200 > 0 ? Float64(C[i200, s, ix, jy, kz]) : 0.0
-                    c020 = i020 > 0 ? Float64(C[i020, s, ix, jy, kz]) : 0.0
-                    c002 = i002 > 0 ? Float64(C[i002, s, ix, jy, kz]) : 0.0
+                ncells = length(patch.rx) * length(patch.ry) * length(patch.rz)
+                @inbounds for cell_lin in 0:(ncells - 1)
+                    cell_base = cell_lin * nn
+                    for s in 1:nn
+                        base_off = (cell_base + (s - 1)) * stride
+                        ws = w_sp[s] * vol_x * αvol
+                        c000 = _get_moment(C, base_off, i000)
+                        c100 = _get_moment(C, base_off, i100)
+                        c010 = _get_moment(C, base_off, i010)
+                        c001 = _get_moment(C, base_off, i001)
+                        c200 = _get_moment(C, base_off, i200)
+                        c020 = _get_moment(C, base_off, i020)
+                        c002 = _get_moment(C, base_off, i002)
 
-                    loc_N += ws * c000
-                    loc_vx += ws * (ux * c000 + αx * inv_sqrt2 * c100)
-                    loc_vy += ws * (uy * c000 + αy * inv_sqrt2 * c010)
-                    loc_vz += ws * (uz * c000 + αz * inv_sqrt2 * c001)
-                    loc_v2x += ws * ((ux * ux + 0.5 * αx * αx) * c000 + sqrt2 * ux * αx * c100 + αx * αx * inv_sqrt2 * c200)
-                    loc_v2y += ws * ((uy * uy + 0.5 * αy * αy) * c000 + sqrt2 * uy * αy * c010 + αy * αy * inv_sqrt2 * c020)
-                    loc_v2z += ws * ((uz * uz + 0.5 * αz * αz) * c000 + sqrt2 * uz * αz * c001 + αz * αz * inv_sqrt2 * c002)
+                        loc_N += ws * c000
+                        loc_vx += ws * (ux * c000 + αx * inv_sqrt2 * c100)
+                        loc_vy += ws * (uy * c000 + αy * inv_sqrt2 * c010)
+                        loc_vz += ws * (uz * c000 + αz * inv_sqrt2 * c001)
+                        loc_v2x += ws * (ux2_a * c000 + s2_uxa * c100 + a2_x * c200)
+                        loc_v2y += ws * (uy2_a * c000 + s2_uya * c010 + a2_y * c020)
+                        loc_v2z += ws * (uz2_a * c000 + s2_uza * c001 + a2_z * c002)
+                    end
                 end
             end
         end

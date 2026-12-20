@@ -70,6 +70,7 @@ end
         for P in (1, 2, 3, 4)
             _ = gll_basis(Val(P), Float64)
         end
+        _ = HermiteSpecies(:e; q = -1.0, m = 1.0, Nv = (2, 2, 2), alpha = (0.2, 0.2, 0.2))
         _precompile_dim(Val(1), Val(3))
         _precompile_dim(Val(2), Val(3))
         _precompile_dim(Val(3), Val(2))
@@ -78,8 +79,19 @@ end
             M = SMatrix{P, P, Float64, P * P}
             SS_CPU = SpeciesState{ND, Float64, Array{Float64, 7}, Array{Float64, 6}}
             SimT = HermiteSimulation{ND, Float64, P, M, M, NormalizedUnits, SS_CPU, Array{Float64, 7}}
-            precompile(HermiteSimulation, ())
+            precompile(MaxwellFields, (HermiteGrid{ND},))
+            precompile(_cpu_make_species_state, (HermiteGrid{ND}, HermiteSpecies{Float64}, Int))
+            precompile(
+                _finalize_hermite_simulation,
+                (
+                    HermiteGrid{ND}, GLLBasis{P, Float64, M}, GLLBasis{P, Float64, M},
+                    MaxwellFields{ND}, Vector{SS_CPU}, Type{Array{Float64, 7}}, _SimConfig{ND, NormalizedUnits},
+                ),
+            )
+            precompile(compute_cfl_dt, (SimT,))
             precompile(step!, (SimT,))
+            precompile(_step_entry_bs32!, (SimT, Nothing, Nothing, Nothing, Nothing))
+            precompile(_step_entry_ssprk3!, (SimT, Nothing, Nothing, Nothing, Nothing))
             precompile(bs32_step!, (SimT, Float64))
             precompile(ssprk3_step!, (SimT, Float64))
             precompile(compute_rhs!, (SimT,))
@@ -87,6 +99,16 @@ end
             precompile(vlasov_rhs!, (SS_CPU, MaxwellFields{ND}, HermiteGrid{ND}, GLLBasis{P, Float64, M}))
             precompile(compute_moments!, (MaxwellFields{ND}, Vector{SS_CPU}, HermiteGrid{ND}))
             precompile(compute_diagnostics, (SimT,))
+            precompile(_init_single_field!, (AMReX.JlMultiFabAllocated, Float64, HermiteGrid{ND}, SVector{P, Float64}, NTuple{3, Float64}))
+            precompile(
+                _init_maxwellian_patch!,
+                (
+                    Array{Float64, 7}, Nothing, Vector{Float64}, Vector{Float64}, Vector{Float64},
+                    HermiteGrid{ND}, SVector{P, Float64}, NTuple{3, Float64},
+                    UnitRange{Int}, UnitRange{Int}, UnitRange{Int}, HermiteSpecies{Float64},
+                    Float64, Float64, Float64, Float64, Float64, Float64, Float64,
+                ),
+            )
         end
         precompile(init_whistler_1d3v!, ())
     end

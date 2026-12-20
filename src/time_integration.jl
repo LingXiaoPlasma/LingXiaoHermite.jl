@@ -2,16 +2,6 @@
 # Explicit Runge-Kutta Time Integrators (SSP-RK3, BS32, RK4, RKF45)
 # ==============================================================================
 
-"""
-    compute_cfl_dt(sim; cfl = sim.cfl, include_plasma_stiffness = true) -> Float64
-
-Compute a stable explicit time step from:
-- Electromagnetic wave speed `max(1, glm_ch, glm_ce)`
-- Maximum AW Hermite streaming eigenvalue `λ_max` of each species
-- Plasma frequency `ω_p`, cyclotron–Hermite rotation `Ω_c * N_v`, and electric/drift
-  acceleration stiffness (when `include_plasma_stiffness = true`)
-- Artificial collision rate `max(coll_rate)` and GLM damping rate
-"""
 function _scan_max_EB2!(buf::Vector{Float64}, fields::MaxwellFields)
     buf[1] = 0.0
     buf[2] = 0.0
@@ -39,24 +29,23 @@ function _scan_max_EB2!(buf::Vector{Float64}, fields::MaxwellFields)
     return sqrt(buf[1]), sqrt(buf[2])
 end
 
-function _scan_max_EB2!(
+function _scan_max_EB2_ext_body!(
         buf::Vector{Float64},
         fields::MaxwellFields{ND},
         grid::HermiteGrid{ND},
-        basis_f64,
+        ξ::SVector{P, Float64},
         body::Union{Nothing, BodyConfig},
-    ) where {ND}
+    ) where {ND, P}
     has_B0 = fields.has_B0[]
-    if !has_B0 && body === nothing
-        return _scan_max_EB2!(buf, fields)
-    end
     buf[1] = 0.0
     buf[2] = 0.0
+    buf[3] = 0.0
+    buf[4] = 0.0
+    buf[5] = 0.0
     nn = fields.n_nodes
     check_body = body !== nothing
     dx = AMReX.cell_sizes(grid, grid.coupling_level)
     rb = body !== nothing ? body.R_body : 0.0
-    fallback = [0.0, 0.0, 0.0]
     AMReX.each_fab(fields.Ex) do mfi, vbx, ex
         ey = AMReX.array4(fields.Ey, mfi)
         ez = AMReX.array4(fields.Ez, mfi)
@@ -68,7 +57,7 @@ function _scan_max_EB2!(
         b0z = has_B0 ? AMReX.array4(fields.B0z, mfi) : bz
         rx, ry, rz = AMReX.bounds(vbx)
         e2m = 0.0; b2m = 0.0
-        e2a = fallback[1]; b2a = fallback[2]; any_ext = fallback[3]
+        e2a = buf[3]; b2a = buf[4]; any_ext = buf[5]
         @inbounds for s in 1:nn, k in rz, j in ry, i in rx
             exv = ex[i, j, k, s]; eyv = ey[i, j, k, s]; ezv = ez[i, j, k, s]
             bxv = bx[i, j, k, s] + (has_B0 ? b0x[i, j, k, s] : 0.0)
@@ -78,51 +67,63 @@ function _scan_max_EB2!(
             b2 = bxv * bxv + byv * byv + bzv * bzv
             e2 > e2a && (e2a = e2)
             b2 > b2a && (b2a = b2)
-            if check_body
-                x, y, z = _node_xyz(grid, basis_f64.ξ, dx, i, j, k, s)
+            if body !== nothing
+                x, y, z = _node_xyz(grid, ξ, dx, i, j, k, s)
                 _body_radius(x, y, z, body, Val(ND)) <= rb && continue
             end
             any_ext = 1.0
             e2 > e2m && (e2m = e2)
             b2 > b2m && (b2m = b2)
         end
-        fallback[1] = e2a; fallback[2] = b2a; fallback[3] = any_ext
+        buf[3] = e2a; buf[4] = b2a; buf[5] = any_ext
         e2m > buf[1] && (buf[1] = e2m)
         b2m > buf[2] && (buf[2] = b2m)
     end
-    if check_body && fallback[3] == 0.0
-        buf[1] = fallback[1]
-        buf[2] = fallback[2]
+    if check_body && buf[5] == 0.0
+        buf[1] = buf[3]
+        buf[2] = buf[4]
     end
-    return sqrt(buf[1]), sqrt(buf[2])
+    return nothing
 end
 
-function _scan_max_c000_body(
-        st::AbstractSpeciesState{ND, FT},
-        grid::HermiteGrid{ND},
-        basis_f64::GLLBasis{P, Float64},
-        i000::Int,
-        body::Union{Nothing, BodyConfig},
-    ) where {ND, FT, P}
+@noinline function _scan_max_EB2_ext_sim!(sim)
+    body = sim.body
+    if body === nothing
+        _scan_max_EB2_ext_body!(sim.rk_cache.cfl_buf, sim.fields, sim.grid, sim.basis_f64.ξ, nothing)
+    else
+        _scan_max_EB2_ext_body!(sim.rk_cache.cfl_buf, sim.fields, sim.grid, sim.basis_f64.ξ, body)
+    end
+    return nothing
+end
+
+function _scan_max_c000(st::AbstractSpeciesState{ND, FT}, i000::Int, nn::Int)::Float64 where {ND, FT}
+    c000_max = 0.0
+    stride = n_hermite(st.species)
+    for patch in st.patches
+        C = patch.C
+        total_nodes = nn * length(patch.rx) * length(patch.ry) * length(patch.rz)
+        @inbounds for k in 0:(total_nodes - 1)
+            v = Float64(C[i000 + k * stride])
+            v > c000_max && (c000_max = v)
+        end
+    end
+    return c000_max
+end
+
+@noinline function _scan_max_c000_body_sim!(sim, s_idx::Int)
+    st = sim.species_states[s_idx]
+    grid = sim.grid
+    ND = ndim_spatial(grid)
+    P = grid.P
+    body = sim.body
+    body === nothing && return nothing
+    i000 = st isa SparseSpeciesState ? st.table.idx_000 : 1
     c000_max = 0.0
     nn = P^ND
-    if body === nothing
-        stride = n_hermite(st.species)
-        for patch in st.patches
-            C = patch.C
-            ncells = length(patch.rx) * length(patch.ry) * length(patch.rz)
-            total_nodes = nn * ncells
-            @inbounds for k in 0:(total_nodes - 1)
-                v = Float64(C[i000 + k * stride])
-                v > c000_max && (c000_max = v)
-            end
-        end
-        return c000_max
-    end
     stride = n_hermite(st.species)
     dx = AMReX.cell_sizes(grid, grid.coupling_level)
     rb = body.R_body
-    ξ = basis_f64.ξ
+    ξ = sim.basis_f64.ξ
     any_ext = false
     c_all = 0.0
     for patch in st.patches
@@ -144,9 +145,20 @@ function _scan_max_c000_body(
             end
         end
     end
-    return any_ext ? c000_max : c_all
+    sim.rk_cache.cfl_buf[3] = any_ext ? c000_max : c_all
+    return nothing
 end
 
+"""
+    compute_cfl_dt(sim; cfl = sim.cfl, include_plasma_stiffness = true) -> Float64
+
+Compute a stable explicit time step from:
+- Electromagnetic wave speed `max(1, glm_ch, glm_ce)`
+- Maximum AW Hermite streaming eigenvalue `λ_max` of each species
+- Plasma frequency `ω_p`, cyclotron–Hermite rotation `Ω_c * N_v`, and electric/drift
+  acceleration stiffness (when `include_plasma_stiffness = true`)
+- Artificial collision rate `max(coll_rate)` and GLM damping rate
+"""
 function compute_cfl_dt(sim; cfl::Real = sim.cfl, include_plasma_stiffness::Bool = true)::Float64
     grid = sim.grid
     ND = ndim_spatial(grid)
@@ -177,13 +189,22 @@ function compute_cfl_dt(sim; cfl::Real = sim.cfl, include_plasma_stiffness::Bool
     dt = Float64(cfl) / max(max_rate, 1.0e-30)
 
     if include_plasma_stiffness
-        max_E, max_B = grid.is_gpu ? _gpu_scan_max_EB(grid, sim.fields) : _scan_max_EB2!(sim.rk_cache.cfl_buf, sim.fields, grid, sim.basis_f64, sim.body)
+        cfl_buf = sim.rk_cache.cfl_buf
+        if grid.is_gpu
+            max_E, max_B = _gpu_scan_max_EB(grid, sim.fields)
+        elseif !sim.fields.has_B0[] && sim.body === nothing
+            max_E, max_B = _scan_max_EB2!(cfl_buf, sim.fields)
+        else
+            _cold_call!(_scan_max_EB2_ext_sim!, sim)
+            max_E, max_B = sqrt(cfl_buf[1]), sqrt(cfl_buf[2])
+        end
         inv_om = 1.0 / max(sim.wpe_wce, 1.0e-30)
         wp2_sum = 0.0
         max_rot = 0.0
         max_acc = 0.0
+        nn = P^ND
 
-        for st in sim.species_states
+        for (s_idx, st) in enumerate(sim.species_states)
             sp = st.species
             qs = Float64(sp.q)
             ms = Float64(sp.m)
@@ -197,8 +218,11 @@ function compute_cfl_dt(sim; cfl::Real = sim.cfl, include_plasma_stiffness::Bool
             if i000 > 0
                 if grid.is_gpu
                     c000_max = _gpu_max_c000(grid, st, i000)
+                elseif sim.body === nothing
+                    c000_max = _scan_max_c000(st, i000, nn)
                 else
-                    c000_max = _scan_max_c000_body(st, grid, sim.basis_f64, i000, sim.body)
+                    _cold_call!(_scan_max_c000_body_sim!, sim, s_idx)
+                    c000_max = cfl_buf[3]
                 end
             end
             n_s_max = αvol * c000_max
@@ -248,19 +272,26 @@ end
 @inline _glm0_tuple(f::MaxwellFields) = (f.psi_B0, f.phi_E0)
 @inline _glm_rhs_tuple(f::MaxwellFields) = (f.rhs_psi_B, f.rhs_phi_E)
 
+@inline function _copy_mf_tuple!(
+        dst::NTuple{NC, AMReX.JlMultiFabAllocated},
+        src::NTuple{NC, AMReX.JlMultiFabAllocated},
+        nn::Int,
+    ) where {NC}
+    for c in 1:NC
+        AMReX.copy!(dst[c], src[c], 0, 0, nn, 0)
+    end
+    return nothing
+end
+
+function _save_em_base!(fields::MaxwellFields, use_glm::Bool)
+    nn = fields.n_nodes
+    _copy_mf_tuple!(_em0_tuple(fields), _em_tuple(fields), nn)
+    use_glm && _copy_mf_tuple!(_glm0_tuple(fields), _glm_tuple(fields), nn)
+    return nothing
+end
+
 function _save_base_state!(sim)
-    em = _em_tuple(sim.fields)
-    em0 = _em0_tuple(sim.fields)
-    nn = sim.fields.n_nodes
-    for c in 1:6
-        AMReX.copy!(em0[c], em[c], 0, 0, nn, 0)
-    end
-    if sim.glm_ch > 0.0 || sim.glm_ce > 0.0
-        glm = _glm_tuple(sim.fields)
-        glm0 = _glm0_tuple(sim.fields)
-        AMReX.copy!(glm0[1], glm[1], 0, 0, nn, 0)
-        AMReX.copy!(glm0[2], glm[2], 0, 0, nn, 0)
-    end
+    _save_em_base!(sim.fields, sim.glm_ch > 0.0 || sim.glm_ce > 0.0)
     for st in sim.species_states, patch in st.patches
         copyto!(patch.C0, patch.C)
     end
@@ -274,6 +305,22 @@ end
     )
     @inbounds for s in 1:nn, k in rz, j in ry, i in rx
         u[i, j, k, s] = a * u0[i, j, k, s] + b * u[i, j, k, s] + c_dt * r[i, j, k, s]
+    end
+    return nothing
+end
+
+function _combine_mf_tuple_cpu!(
+        u_tup::NTuple{NC, AMReX.JlMultiFabAllocated},
+        u0_tup::NTuple{NC, AMReX.JlMultiFabAllocated},
+        rhs_tup::NTuple{NC, AMReX.JlMultiFabAllocated},
+        nn::Int, a::Float64, b::Float64, c_dt::Float64,
+    ) where {NC}
+    AMReX.each_fab(u_tup[1]) do mfi, vbx, u1
+        rx, ry, rz = AMReX.bounds(vbx)
+        _combine_em_fab!(u1, AMReX.array4(u0_tup[1], mfi), AMReX.array4(rhs_tup[1], mfi), rx, ry, rz, nn, a, b, c_dt)
+        for c in 2:NC
+            _combine_em_fab!(AMReX.array4(u_tup[c], mfi), AMReX.array4(u0_tup[c], mfi), AMReX.array4(rhs_tup[c], mfi), rx, ry, rz, nn, a, b, c_dt)
+        end
     end
     return nothing
 end
@@ -301,28 +348,11 @@ function _stage_combine!(sim, a::Float64, b::Float64, c_dt::Float64)
         _gpu_stage_combine!(sim.grid, sim, a, b, c_dt)
         return nothing
     end
-    em = _em_tuple(sim.fields)
-    em0 = _em0_tuple(sim.fields)
-    rhs = _em_rhs_tuple(sim.fields)
-    nn = sim.fields.n_nodes
-    AMReX.each_fab(em[1]) do mfi, vbx, ex
-        rx, ry, rz = AMReX.bounds(vbx)
-        _combine_em_fab!(ex, AMReX.array4(em0[1], mfi), AMReX.array4(rhs[1], mfi), rx, ry, rz, nn, a, b, c_dt)
-        _combine_em_fab!(AMReX.array4(em[2], mfi), AMReX.array4(em0[2], mfi), AMReX.array4(rhs[2], mfi), rx, ry, rz, nn, a, b, c_dt)
-        _combine_em_fab!(AMReX.array4(em[3], mfi), AMReX.array4(em0[3], mfi), AMReX.array4(rhs[3], mfi), rx, ry, rz, nn, a, b, c_dt)
-        _combine_em_fab!(AMReX.array4(em[4], mfi), AMReX.array4(em0[4], mfi), AMReX.array4(rhs[4], mfi), rx, ry, rz, nn, a, b, c_dt)
-        _combine_em_fab!(AMReX.array4(em[5], mfi), AMReX.array4(em0[5], mfi), AMReX.array4(rhs[5], mfi), rx, ry, rz, nn, a, b, c_dt)
-        _combine_em_fab!(AMReX.array4(em[6], mfi), AMReX.array4(em0[6], mfi), AMReX.array4(rhs[6], mfi), rx, ry, rz, nn, a, b, c_dt)
-    end
+    fields = sim.fields
+    nn = fields.n_nodes
+    _combine_mf_tuple_cpu!(_em_tuple(fields), _em0_tuple(fields), _em_rhs_tuple(fields), nn, a, b, c_dt)
     if sim.glm_ch > 0.0 || sim.glm_ce > 0.0
-        glm = _glm_tuple(sim.fields)
-        glm0 = _glm0_tuple(sim.fields)
-        grhs = _glm_rhs_tuple(sim.fields)
-        AMReX.each_fab(glm[1]) do mfi, vbx, psi
-            rx, ry, rz = AMReX.bounds(vbx)
-            _combine_em_fab!(psi, AMReX.array4(glm0[1], mfi), AMReX.array4(grhs[1], mfi), rx, ry, rz, nn, a, b, c_dt)
-            _combine_em_fab!(AMReX.array4(glm[2], mfi), AMReX.array4(glm0[2], mfi), AMReX.array4(grhs[2], mfi), rx, ry, rz, nn, a, b, c_dt)
-        end
+        _combine_mf_tuple_cpu!(_glm_tuple(fields), _glm0_tuple(fields), _glm_rhs_tuple(fields), nn, a, b, c_dt)
     end
     for st in sim.species_states, patch in st.patches
         C = patch.C
@@ -339,6 +369,7 @@ struct RKStageCache{FT <: AbstractFloat, ArrT <: AbstractArray{FT}}
     k_sp::Vector{Vector{Vector{ArrT}}}
     err_buf::Vector{Float64}
     cfl_buf::Vector{Float64}
+    step_dt::Base.RefValue{Float64}
     fsal_valid::Base.RefValue{Bool}
     fsal_step::Base.RefValue{Int}
     fsal_t::Base.RefValue{Float64}
@@ -346,13 +377,14 @@ end
 
 RKStageCache{FT, ArrT}() where {FT <: AbstractFloat, ArrT <: AbstractArray{FT}} =
     RKStageCache{FT, ArrT}(
-        NTuple{6, AMReX.JlMultiFabAllocated}[],
-        NTuple{2, AMReX.JlMultiFabAllocated}[],
-        Vector{Vector{ArrT}}[],
-        zeros(Float64, 2),
-        zeros(Float64, 4),
-        Ref(false), Ref(-1), Ref(NaN),
-    )
+    NTuple{6, AMReX.JlMultiFabAllocated}[],
+    NTuple{2, AMReX.JlMultiFabAllocated}[],
+    Vector{Vector{ArrT}}[],
+    zeros(Float64, 2),
+    zeros(Float64, 5),
+    Ref(0.0),
+    Ref(false), Ref(-1), Ref(NaN),
+)
 
 RKStageCache{FT}() where {FT <: AbstractFloat} = RKStageCache{FT, Array{FT, 7}}()
 
@@ -392,11 +424,7 @@ function _ensure_rk_stages!(sim, n::Int)
 end
 
 function _copy_rhs_to_stage!(k_em, k_sp, sim)
-    rhs = _em_rhs_tuple(sim.fields)
-    nn = sim.fields.n_nodes
-    for c in 1:6
-        AMReX.copy!(k_em[c], rhs[c], 0, 0, nn, 0)
-    end
+    _copy_mf_tuple!(k_em, _em_rhs_tuple(sim.fields), sim.fields.n_nodes)
     for (s, st) in enumerate(sim.species_states), (p, patch) in enumerate(st.patches)
         copyto!(k_sp[s][p], patch.rhs)
     end
@@ -404,10 +432,28 @@ function _copy_rhs_to_stage!(k_em, k_sp, sim)
 end
 
 function _copy_glm_rhs_to_stage!(k_glm, sim)
-    grhs = _glm_rhs_tuple(sim.fields)
-    nn = sim.fields.n_nodes
-    AMReX.copy!(k_glm[1], grhs[1], 0, 0, nn, 0)
-    AMReX.copy!(k_glm[2], grhs[2], 0, 0, nn, 0)
+    _copy_mf_tuple!(k_glm, _glm_rhs_tuple(sim.fields), sim.fields.n_nodes)
+    return nothing
+end
+
+@inline function _save_stage_rhs!(k_em, k_sp, k_glm, idx::Int, use_glm::Bool, sim)
+    _copy_rhs_to_stage!(k_em[idx], k_sp[idx], sim)
+    use_glm && _copy_glm_rhs_to_stage!(k_glm[idx], sim)
+    return nothing
+end
+
+@inline function _set_all_from_stages!(
+        sim, dt::Float64, weights::NTuple{M, Float64},
+        k_em, k_sp, k_glm, idxs::NTuple{M, Int}, use_glm::Bool,
+    ) where {M}
+    _set_from_stages!(
+        sim, dt, weights,
+        ntuple(m -> k_em[idxs[m]], Val(M)),
+        ntuple(m -> k_sp[idxs[m]], Val(M)),
+    )
+    if use_glm
+        _set_glm_from_stages!(sim, dt, weights, ntuple(m -> k_glm[idxs[m]], Val(M)))
+    end
     return nothing
 end
 
@@ -418,7 +464,7 @@ end
 end
 
 @inline function _set_em_fab!(
-        u, u0, k_arrs::NTuple{M, Any}, ws::NTuple{M, Float64},
+        u, u0, k_arrs::Tuple, ws::NTuple{M, Float64},
         rx::UnitRange{Int}, ry::UnitRange{Int}, rz::UnitRange{Int}, nn::Int,
     ) where {M}
     @inbounds for s in 1:nn, k in rz, j in ry, i in rx
@@ -431,6 +477,12 @@ end
 @inline function _accum_sp_stages(acc::FT, ks::Tuple, ws::Tuple, idx::Int) where {FT}
     @inbounds acc2 = muladd(ws[1], ks[1][idx], acc)
     return _accum_sp_stages(acc2, Base.tail(ks), Base.tail(ws), idx)
+end
+
+@inline _accum_sp_stages_f64(acc::Float64, ks::Tuple{}, ws::Tuple{}, idx::Int) = acc
+@inline function _accum_sp_stages_f64(acc::Float64, ks::Tuple, ws::Tuple, idx::Int)
+    @inbounds acc2 = muladd(ws[1], Float64(ks[1][idx]), acc)
+    return _accum_sp_stages_f64(acc2, Base.tail(ks), Base.tail(ws), idx)
 end
 
 function _set_species_from_stages!(
@@ -450,25 +502,32 @@ function _set_species_from_stages!(
     return nothing
 end
 
+function _set_mf_tuple_from_stages_cpu!(
+        u_tup::NTuple{NC, AMReX.JlMultiFabAllocated},
+        u0_tup::NTuple{NC, AMReX.JlMultiFabAllocated},
+        nn::Int,
+        ws_f64::NTuple{M, Float64},
+        k_list::NTuple{M, NTuple{NC, AMReX.JlMultiFabAllocated}},
+    ) where {NC, M}
+    AMReX.each_fab(u_tup[1]) do mfi, vbx, u1
+        rx, ry, rz = AMReX.bounds(vbx)
+        _set_em_fab!(u1, AMReX.array4(u0_tup[1], mfi), ntuple(m -> AMReX.array4(k_list[m][1], mfi), Val(M)), ws_f64, rx, ry, rz, nn)
+        for c in 2:NC
+            _set_em_fab!(AMReX.array4(u_tup[c], mfi), AMReX.array4(u0_tup[c], mfi), ntuple(m -> AMReX.array4(k_list[m][c], mfi), Val(M)), ws_f64, rx, ry, rz, nn)
+        end
+    end
+    return nothing
+end
+
 # Set U = U0 + sum_m (w_m * dt) * k_m
 function _set_from_stages!(sim, dt::Float64, weights::NTuple{M, Float64}, k_em_list, k_sp_list) where {M}
     if sim.grid.is_gpu
         _gpu_set_from_stages!(sim.grid, sim, dt, weights, k_em_list, k_sp_list)
         return nothing
     end
-    em = _em_tuple(sim.fields)
-    em0 = _em0_tuple(sim.fields)
-    nn = sim.fields.n_nodes
+    fields = sim.fields
     ws_f64 = ntuple(m -> weights[m] * dt, Val(M))
-    AMReX.each_fab(em[1]) do mfi, vbx, ex
-        rx, ry, rz = AMReX.bounds(vbx)
-        _set_em_fab!(ex, AMReX.array4(em0[1], mfi), ntuple(m -> AMReX.array4(k_em_list[m][1], mfi), Val(M)), ws_f64, rx, ry, rz, nn)
-        _set_em_fab!(AMReX.array4(em[2], mfi), AMReX.array4(em0[2], mfi), ntuple(m -> AMReX.array4(k_em_list[m][2], mfi), Val(M)), ws_f64, rx, ry, rz, nn)
-        _set_em_fab!(AMReX.array4(em[3], mfi), AMReX.array4(em0[3], mfi), ntuple(m -> AMReX.array4(k_em_list[m][3], mfi), Val(M)), ws_f64, rx, ry, rz, nn)
-        _set_em_fab!(AMReX.array4(em[4], mfi), AMReX.array4(em0[4], mfi), ntuple(m -> AMReX.array4(k_em_list[m][4], mfi), Val(M)), ws_f64, rx, ry, rz, nn)
-        _set_em_fab!(AMReX.array4(em[5], mfi), AMReX.array4(em0[5], mfi), ntuple(m -> AMReX.array4(k_em_list[m][5], mfi), Val(M)), ws_f64, rx, ry, rz, nn)
-        _set_em_fab!(AMReX.array4(em[6], mfi), AMReX.array4(em0[6], mfi), ntuple(m -> AMReX.array4(k_em_list[m][6], mfi), Val(M)), ws_f64, rx, ry, rz, nn)
-    end
+    _set_mf_tuple_from_stages_cpu!(_em_tuple(fields), _em0_tuple(fields), fields.n_nodes, ws_f64, k_em_list)
     for (s, st) in enumerate(sim.species_states), (p, patch) in enumerate(st.patches)
         C = patch.C
         FT = eltype(C)
@@ -484,24 +543,19 @@ function _set_glm_from_stages!(sim, dt::Float64, weights::NTuple{M, Float64}, k_
         _gpu_set_glm_from_stages!(sim.grid, sim, dt, weights, k_glm_list)
         return nothing
     end
-    glm = _glm_tuple(sim.fields)
-    glm0 = _glm0_tuple(sim.fields)
-    nn = sim.fields.n_nodes
+    fields = sim.fields
     ws_f64 = ntuple(m -> weights[m] * dt, Val(M))
-    AMReX.each_fab(glm[1]) do mfi, vbx, psi
-        rx, ry, rz = AMReX.bounds(vbx)
-        _set_em_fab!(psi, AMReX.array4(glm0[1], mfi), ntuple(m -> AMReX.array4(k_glm_list[m][1], mfi), Val(M)), ws_f64, rx, ry, rz, nn)
-        _set_em_fab!(AMReX.array4(glm[2], mfi), AMReX.array4(glm0[2], mfi), ntuple(m -> AMReX.array4(k_glm_list[m][2], mfi), Val(M)), ws_f64, rx, ry, rz, nn)
-    end
+    _set_mf_tuple_from_stages_cpu!(_glm_tuple(fields), _glm0_tuple(fields), fields.n_nodes, ws_f64, k_glm_list)
     return nothing
 end
 
-"""
-    ssprk3_step!(sim, dt)
+@inline function _run_step_with_stream(f::F, sim)::Float64 where {F}
+    if sim.grid.is_gpu && !_IN_GPU_STREAM[]
+        return _with_gpu_stream(f, sim.grid; sync_on_exit = true)
+    end
+    return f()
+end
 
-Advance `sim` by `dt` using the 3-stage 3rd-order Strong-Stability-Preserving
-Runge-Kutta (Shu-Osher) method.
-"""
 function _ssprk3_step_impl!(
         sim,
         dt::Float64,
@@ -530,6 +584,12 @@ function _ssprk3_step_impl!(
     return dt
 end
 
+"""
+    ssprk3_step!(sim, dt)
+
+Advance `sim` by `dt` using the 3-stage 3rd-order Strong-Stability-Preserving
+Runge-Kutta (Shu-Osher) method.
+"""
 function ssprk3_step!(
         sim,
         dt::Float64;
@@ -538,35 +598,97 @@ function ssprk3_step!(
         rhs_post_cb = nothing,
         active_mask::Union{Nothing, AMReX.JliMultiFab} = nothing,
     )::Float64
-    if sim.grid.is_gpu && !_IN_GPU_STREAM[]
-        return _with_gpu_stream(sim.grid; sync_on_exit = true) do
-            _ssprk3_step_impl!(sim, dt, ext_em_bc_cb, ext_trace_bc_cb, rhs_post_cb, active_mask)
-        end
+    return _run_step_with_stream(sim) do
+        _ssprk3_step_impl!(sim, dt, ext_em_bc_cb, ext_trace_bc_cb, rhs_post_cb, active_mask)
     end
-    return _ssprk3_step_impl!(sim, dt, ext_em_bc_cb, ext_trace_bc_cb, rhs_post_cb, active_mask)
 end
 
-"""
-    bs32_step!(sim, dt; adaptive=false, rtol=1e-5, atol=1e-8) -> dt_next
-
-Advance `sim` using the 3rd-order Bogacki-Shampine RK3(2) integrator
-(Koshkarov et al. 2020, Sec. 6). When `adaptive = true`, uses the embedded
-2nd-order estimate to reject/accept and return the recommended next time step.
-"""
 @inline function _em_fab_err_norm(
-        u, u0, a1, a2, a3, a4,
+        u, u0, k_arrs::Tuple, es::NTuple{M, Float64},
         rx::UnitRange{Int}, ry::UnitRange{Int}, rz::UnitRange{Int},
         nn::Int, dt_try::Float64, rtol::Float64, atol::Float64,
-        e1::Float64, e2::Float64, e3::Float64, e4::Float64,
-    )::Float64
+    )::Float64 where {M}
     s_err2 = 0.0
     @inbounds for s in 1:nn, k in rz, j in ry, i in rx
-        err = dt_try * (e1 * a1[i, j, k, s] + e2 * a2[i, j, k, s] + e3 * a3[i, j, k, s] + e4 * a4[i, j, k, s])
+        err = dt_try * _accum_em_stages(0.0, k_arrs, es, i, j, k, s)
         sc = atol + rtol * max(abs(u0[i, j, k, s]), abs(u[i, j, k, s]))
         r = err / sc
         s_err2 += r * r
     end
     return s_err2
+end
+
+function _rk_em_err_norm_cpu!(
+        err_buf::Vector{Float64},
+        fields::MaxwellFields,
+        k_em_tup::NTuple{M, NTuple{6, AMReX.JlMultiFabAllocated}},
+        es::NTuple{M, Float64},
+        dt_try::Float64, rtol::Float64, atol::Float64,
+    ) where {M}
+    em = _em_tuple(fields)
+    em0 = _em0_tuple(fields)
+    nn = fields.n_nodes
+    err_buf[1] = 0.0
+    err_buf[2] = 0.0
+    AMReX.each_fab(em[1]) do mfi, vbx, ex
+        rx, ry, rz = AMReX.bounds(vbx)
+        s_err2 = _em_fab_err_norm(
+            ex, AMReX.array4(em0[1], mfi),
+            ntuple(m -> AMReX.array4(k_em_tup[m][1], mfi), Val(M)), es,
+            rx, ry, rz, nn, dt_try, rtol, atol,
+        )
+        for comp in 2:6
+            s_err2 += _em_fab_err_norm(
+                AMReX.array4(em[comp], mfi), AMReX.array4(em0[comp], mfi),
+                ntuple(m -> AMReX.array4(k_em_tup[m][comp], mfi), Val(M)), es,
+                rx, ry, rz, nn, dt_try, rtol, atol,
+            )
+        end
+        err_buf[1] += s_err2
+        err_buf[2] += Float64(6 * nn * length(rx) * length(ry) * length(rz))
+    end
+    return nothing
+end
+
+function _rk_sp_err_norm_patch(
+        C::AbstractArray, C0::AbstractArray,
+        ks::Tuple, es::NTuple{M, Float64},
+        dt_try::Float64, rtol::Float64, atol::Float64,
+    )::Float64 where {M}
+    sp_err2 = 0.0
+    @inbounds @simd for idx in eachindex(C)
+        err = dt_try * _accum_sp_stages_f64(0.0, ks, es, idx)
+        sc = atol + rtol * max(abs(Float64(C0[idx])), abs(Float64(C[idx])))
+        r = err / sc
+        sp_err2 += r * r
+    end
+    return sp_err2
+end
+
+function _rk_error_norm_cpu(
+        sim,
+        dt_try::Float64, rtol::Float64, atol::Float64,
+        k_em_tup::NTuple{M, NTuple{6, AMReX.JlMultiFabAllocated}},
+        k_sp_tup::Tuple,
+        es::NTuple{M, Float64},
+        ::Val{INC_RHS},
+    )::Float64 where {M, INC_RHS}
+    err_buf = sim.rk_cache.err_buf
+    _rk_em_err_norm_cpu!(err_buf, sim.fields, k_em_tup, es, dt_try, rtol, atol)
+    loc_err2 = err_buf[1]
+    loc_n = err_buf[2]
+    n_sp_k = Val(INC_RHS ? M - 1 : M)
+    for (s, st) in enumerate(sim.species_states), (p, patch) in enumerate(st.patches)
+        C = patch.C
+        ks_patch = INC_RHS ?
+            (ntuple(m -> k_sp_tup[m][s][p], n_sp_k)..., patch.rhs) :
+            ntuple(m -> k_sp_tup[m][s][p], n_sp_k)
+        loc_err2 += _rk_sp_err_norm_patch(C, patch.C0, ks_patch, es, dt_try, rtol, atol)
+        loc_n += Float64(length(C))
+    end
+    tot_err2 = Float64(AMReX.parallel_reduce_sum_real(loc_err2))
+    tot_n = max(1.0, Float64(AMReX.parallel_reduce_sum_real(loc_n)))
+    return sqrt(tot_err2 / tot_n)
 end
 
 @noinline function _bs32_adaptive_error_norm(
@@ -588,94 +710,12 @@ end
             k1_em, k2_em, k3_em, k1_sp, k2_sp, k3_sp,
         )
     end
-    rhs_em = _em_rhs_tuple(sim.fields)
-    em = _em_tuple(sim.fields)
-    em0 = _em0_tuple(sim.fields)
-    nn = sim.fields.n_nodes
-
-    err_buf = sim.rk_cache.err_buf
-    err_buf[1] = 0.0
-    err_buf[2] = 0.0
-    e1, e2, e3, e4 = -5.0 / 72.0, 1.0 / 12.0, 1.0 / 9.0, -1.0 / 8.0
-    AMReX.each_fab(em[1]) do mfi, vbx, ex
-        rx, ry, rz = AMReX.bounds(vbx)
-        s_err2 = _em_fab_err_norm(
-            ex, AMReX.array4(em0[1], mfi),
-            AMReX.array4(k1_em[1], mfi), AMReX.array4(k2_em[1], mfi),
-            AMReX.array4(k3_em[1], mfi), AMReX.array4(rhs_em[1], mfi),
-            rx, ry, rz, nn, dt_try, rtol, atol, e1, e2, e3, e4,
-        )
-        s_err2 += _em_fab_err_norm(
-            AMReX.array4(em[2], mfi), AMReX.array4(em0[2], mfi),
-            AMReX.array4(k1_em[2], mfi), AMReX.array4(k2_em[2], mfi),
-            AMReX.array4(k3_em[2], mfi), AMReX.array4(rhs_em[2], mfi),
-            rx, ry, rz, nn, dt_try, rtol, atol, e1, e2, e3, e4,
-        )
-        s_err2 += _em_fab_err_norm(
-            AMReX.array4(em[3], mfi), AMReX.array4(em0[3], mfi),
-            AMReX.array4(k1_em[3], mfi), AMReX.array4(k2_em[3], mfi),
-            AMReX.array4(k3_em[3], mfi), AMReX.array4(rhs_em[3], mfi),
-            rx, ry, rz, nn, dt_try, rtol, atol, e1, e2, e3, e4,
-        )
-        s_err2 += _em_fab_err_norm(
-            AMReX.array4(em[4], mfi), AMReX.array4(em0[4], mfi),
-            AMReX.array4(k1_em[4], mfi), AMReX.array4(k2_em[4], mfi),
-            AMReX.array4(k3_em[4], mfi), AMReX.array4(rhs_em[4], mfi),
-            rx, ry, rz, nn, dt_try, rtol, atol, e1, e2, e3, e4,
-        )
-        s_err2 += _em_fab_err_norm(
-            AMReX.array4(em[5], mfi), AMReX.array4(em0[5], mfi),
-            AMReX.array4(k1_em[5], mfi), AMReX.array4(k2_em[5], mfi),
-            AMReX.array4(k3_em[5], mfi), AMReX.array4(rhs_em[5], mfi),
-            rx, ry, rz, nn, dt_try, rtol, atol, e1, e2, e3, e4,
-        )
-        s_err2 += _em_fab_err_norm(
-            AMReX.array4(em[6], mfi), AMReX.array4(em0[6], mfi),
-            AMReX.array4(k1_em[6], mfi), AMReX.array4(k2_em[6], mfi),
-            AMReX.array4(k3_em[6], mfi), AMReX.array4(rhs_em[6], mfi),
-            rx, ry, rz, nn, dt_try, rtol, atol, e1, e2, e3, e4,
-        )
-        err_buf[1] += s_err2
-        err_buf[2] += Float64(6 * nn * length(rx) * length(ry) * length(rz))
-    end
-    loc_err2 = err_buf[1]
-    loc_n = err_buf[2]
-    for (s, st) in enumerate(sim.species_states), (p, patch) in enumerate(st.patches)
-        C, C0, R = patch.C, patch.C0, patch.rhs
-        s1, s2, s3 = k1_sp[s][p], k2_sp[s][p], k3_sp[s][p]
-        sp_err2 = 0.0
-        @inbounds @simd for idx in eachindex(C)
-            err = dt_try * (e1 * Float64(s1[idx]) + e2 * Float64(s2[idx]) + e3 * Float64(s3[idx]) + e4 * Float64(R[idx]))
-            sc = atol + rtol * max(abs(Float64(C0[idx])), abs(Float64(C[idx])))
-            r = err / sc
-            sp_err2 += r * r
-        end
-        loc_err2 += sp_err2
-        loc_n += Float64(length(C))
-    end
-
-    tot_err2 = Float64(AMReX.parallel_reduce_sum_real(loc_err2))
-    tot_n = max(1.0, Float64(AMReX.parallel_reduce_sum_real(loc_n)))
-    return sqrt(tot_err2 / tot_n)
-end
-
-@inline function _em_fab_err_norm5(
-        u, u0, a1, a3, a4, a5, a6,
-        rx::UnitRange{Int}, ry::UnitRange{Int}, rz::UnitRange{Int},
-        nn::Int, dt_try::Float64, rtol::Float64, atol::Float64,
-        e1::Float64, e3::Float64, e4::Float64, e5::Float64, e6::Float64,
-    )::Float64
-    s_err2 = 0.0
-    @inbounds for s in 1:nn, k in rz, j in ry, i in rx
-        err = dt_try * (
-            e1 * a1[i, j, k, s] + e3 * a3[i, j, k, s] +
-                e4 * a4[i, j, k, s] + e5 * a5[i, j, k, s] + e6 * a6[i, j, k, s]
-        )
-        sc = atol + rtol * max(abs(u0[i, j, k, s]), abs(u[i, j, k, s]))
-        r = err / sc
-        s_err2 += r * r
-    end
-    return s_err2
+    es = (-5.0 / 72.0, 1.0 / 12.0, 1.0 / 9.0, -1.0 / 8.0)
+    return _rk_error_norm_cpu(
+        sim, dt_try, rtol, atol,
+        (k1_em, k2_em, k3_em, _em_rhs_tuple(sim.fields)),
+        (k1_sp, k2_sp, k3_sp), es, Val(true),
+    )
 end
 
 @noinline function _rkf45_error_norm(
@@ -690,55 +730,21 @@ end
             k1_sp, k3_sp, k4_sp, k5_sp, k6_sp,
         )
     end
-    em = _em_tuple(sim.fields)
-    em0 = _em0_tuple(sim.fields)
-    nn = sim.fields.n_nodes
-    err_buf = sim.rk_cache.err_buf
-    err_buf[1] = 0.0
-    err_buf[2] = 0.0
-    e1, e3, e4, e5, e6 = 1.0 / 360.0, -128.0 / 4275.0, -2197.0 / 75240.0, 1.0 / 50.0, 2.0 / 55.0
-    AMReX.each_fab(em[1]) do mfi, vbx, ex
-        rx, ry, rz = AMReX.bounds(vbx)
-        s_err2 = _em_fab_err_norm5(
-            ex, AMReX.array4(em0[1], mfi),
-            AMReX.array4(k1_em[1], mfi), AMReX.array4(k3_em[1], mfi),
-            AMReX.array4(k4_em[1], mfi), AMReX.array4(k5_em[1], mfi), AMReX.array4(k6_em[1], mfi),
-            rx, ry, rz, nn, dt_try, rtol, atol, e1, e3, e4, e5, e6,
-        )
-        for comp in 2:6
-            s_err2 += _em_fab_err_norm5(
-                AMReX.array4(em[comp], mfi), AMReX.array4(em0[comp], mfi),
-                AMReX.array4(k1_em[comp], mfi), AMReX.array4(k3_em[comp], mfi),
-                AMReX.array4(k4_em[comp], mfi), AMReX.array4(k5_em[comp], mfi), AMReX.array4(k6_em[comp], mfi),
-                rx, ry, rz, nn, dt_try, rtol, atol, e1, e3, e4, e5, e6,
-            )
-        end
-        err_buf[1] += s_err2
-        err_buf[2] += Float64(6 * nn * length(rx) * length(ry) * length(rz))
-    end
-    loc_err2 = err_buf[1]
-    loc_n = err_buf[2]
-    for (s, st) in enumerate(sim.species_states), (p, patch) in enumerate(st.patches)
-        C, C0 = patch.C, patch.C0
-        s1, s3, s4, s5, s6 = k1_sp[s][p], k3_sp[s][p], k4_sp[s][p], k5_sp[s][p], k6_sp[s][p]
-        sp_err2 = 0.0
-        @inbounds @simd for idx in eachindex(C)
-            err = dt_try * (
-                e1 * Float64(s1[idx]) + e3 * Float64(s3[idx]) +
-                    e4 * Float64(s4[idx]) + e5 * Float64(s5[idx]) + e6 * Float64(s6[idx])
-            )
-            sc = atol + rtol * max(abs(Float64(C0[idx])), abs(Float64(C[idx])))
-            r = err / sc
-            sp_err2 += r * r
-        end
-        loc_err2 += sp_err2
-        loc_n += Float64(length(C))
-    end
-    tot_err2 = Float64(AMReX.parallel_reduce_sum_real(loc_err2))
-    tot_n = max(1.0, Float64(AMReX.parallel_reduce_sum_real(loc_n)))
-    return sqrt(tot_err2 / tot_n)
+    es = (1.0 / 360.0, -128.0 / 4275.0, -2197.0 / 75240.0, 1.0 / 50.0, 2.0 / 55.0)
+    return _rk_error_norm_cpu(
+        sim, dt_try, rtol, atol,
+        (k1_em, k3_em, k4_em, k5_em, k6_em),
+        (k1_sp, k3_sp, k4_sp, k5_sp, k6_sp), es, Val(false),
+    )
 end
 
+"""
+    bs32_step!(sim, dt; adaptive=false, rtol=1e-5, atol=1e-8) -> dt_next
+
+Advance `sim` using the 3rd-order Bogacki-Shampine RK3(2) integrator
+(Koshkarov et al. 2020, Sec. 6). When `adaptive = true`, uses the embedded
+2nd-order estimate to reject/accept and return the recommended next time step.
+"""
 function bs32_step!(
         sim,
         dt::Float64;
@@ -750,12 +756,9 @@ function bs32_step!(
         rhs_post_cb = nothing,
         active_mask::Union{Nothing, AMReX.JliMultiFab} = nothing,
     )::Float64
-    if sim.grid.is_gpu && !_IN_GPU_STREAM[]
-        return _with_gpu_stream(sim.grid; sync_on_exit = true) do
-            _bs32_step_impl!(sim, dt, adaptive, rtol, atol, ext_em_bc_cb, ext_trace_bc_cb, rhs_post_cb, active_mask)
-        end
+    return _run_step_with_stream(sim) do
+        _bs32_step_impl!(sim, dt, adaptive, rtol, atol, ext_em_bc_cb, ext_trace_bc_cb, rhs_post_cb, active_mask)
     end
-    return _bs32_step_impl!(sim, dt, adaptive, rtol, atol, ext_em_bc_cb, ext_trace_bc_cb, rhs_post_cb, active_mask)
 end
 
 function _bs32_step_impl!(
@@ -781,32 +784,26 @@ function _bs32_step_impl!(
     _save_base_state!(sim)
     if !can_fsal
         compute_rhs!(sim; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb, active_mask = active_mask)
-        _copy_rhs_to_stage!(k1_em, k1_sp, sim)
-        use_glm && _copy_glm_rhs_to_stage!(k_glm[1], sim)
+        _save_stage_rhs!(k_em, k_sp, k_glm, 1, use_glm, sim)
     end
 
     dt_try = dt
     while true
         # Stage 2: U2 = U0 + (1/2) dt * k1
-        _set_from_stages!(sim, dt_try, (0.5,), (k1_em,), (k1_sp,))
-        use_glm && _set_glm_from_stages!(sim, dt_try, (0.5,), (k_glm[1],))
+        _set_all_from_stages!(sim, dt_try, (0.5,), k_em, k_sp, k_glm, (1,), use_glm)
         compute_rhs!(sim; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb, active_mask = active_mask)
-        _copy_rhs_to_stage!(k2_em, k2_sp, sim)
-        use_glm && _copy_glm_rhs_to_stage!(k_glm[2], sim)
+        _save_stage_rhs!(k_em, k_sp, k_glm, 2, use_glm, sim)
 
         # Stage 3: U3 = U0 + (3/4) dt * k2
-        _set_from_stages!(sim, dt_try, (0.75,), (k2_em,), (k2_sp,))
-        use_glm && _set_glm_from_stages!(sim, dt_try, (0.75,), (k_glm[2],))
+        _set_all_from_stages!(sim, dt_try, (0.75,), k_em, k_sp, k_glm, (2,), use_glm)
         compute_rhs!(sim; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb, active_mask = active_mask)
-        _copy_rhs_to_stage!(k3_em, k3_sp, sim)
-        use_glm && _copy_glm_rhs_to_stage!(k_glm[3], sim)
+        _save_stage_rhs!(k_em, k_sp, k_glm, 3, use_glm, sim)
 
         # 3rd-order solution: U_new = U0 + dt * (2/9 k1 + 1/3 k2 + 4/9 k3)
-        _set_from_stages!(
+        _set_all_from_stages!(
             sim, dt_try, (2.0 / 9.0, 1.0 / 3.0, 4.0 / 9.0),
-            (k1_em, k2_em, k3_em), (k1_sp, k2_sp, k3_sp)
+            k_em, k_sp, k_glm, (1, 2, 3), use_glm,
         )
-        use_glm && _set_glm_from_stages!(sim, dt_try, (2.0 / 9.0, 1.0 / 3.0, 4.0 / 9.0), (k_glm[1], k_glm[2], k_glm[3]))
 
         if !adaptive
             cache.fsal_valid[] = false
@@ -828,8 +825,7 @@ function _bs32_step_impl!(
             sim.t += dt_try
             sim.step += 1
             if no_cbs
-                _copy_rhs_to_stage!(k1_em, k1_sp, sim)
-                use_glm && _copy_glm_rhs_to_stage!(k_glm[1], sim)
+                _save_stage_rhs!(k_em, k_sp, k_glm, 1, use_glm, sim)
                 cache.fsal_valid[] = true
                 cache.fsal_step[] = sim.step
                 cache.fsal_t[] = sim.t
@@ -859,12 +855,9 @@ function rk4_step!(
         rhs_post_cb = nothing,
         active_mask::Union{Nothing, AMReX.JliMultiFab} = nothing,
     )::Float64
-    if sim.grid.is_gpu && !_IN_GPU_STREAM[]
-        return _with_gpu_stream(sim.grid; sync_on_exit = true) do
-            _rk4_step_impl!(sim, dt, ext_em_bc_cb, ext_trace_bc_cb, rhs_post_cb, active_mask)
-        end
+    return _run_step_with_stream(sim) do
+        _rk4_step_impl!(sim, dt, ext_em_bc_cb, ext_trace_bc_cb, rhs_post_cb, active_mask)
     end
-    return _rk4_step_impl!(sim, dt, ext_em_bc_cb, ext_trace_bc_cb, rhs_post_cb, active_mask)
 end
 
 function _rk4_step_impl!(
@@ -876,42 +869,29 @@ function _rk4_step_impl!(
         active_mask::Union{Nothing, AMReX.JliMultiFab},
     )::Float64
     k_em, k_sp = _ensure_rk_stages!(sim, 4)
-    k1_em, k2_em, k3_em, k4_em = k_em[1], k_em[2], k_em[3], k_em[4]
-    k1_sp, k2_sp, k3_sp, k4_sp = k_sp[1], k_sp[2], k_sp[3], k_sp[4]
     use_glm = sim.glm_ch > 0.0 || sim.glm_ce > 0.0
     k_glm = sim.rk_cache.k_glm
 
     _save_base_state!(sim)
 
     compute_rhs!(sim; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb, active_mask = active_mask)
-    _copy_rhs_to_stage!(k1_em, k1_sp, sim)
-    use_glm && _copy_glm_rhs_to_stage!(k_glm[1], sim)
+    _save_stage_rhs!(k_em, k_sp, k_glm, 1, use_glm, sim)
 
-    _set_from_stages!(sim, dt, (0.5,), (k1_em,), (k1_sp,))
-    use_glm && _set_glm_from_stages!(sim, dt, (0.5,), (k_glm[1],))
+    _set_all_from_stages!(sim, dt, (0.5,), k_em, k_sp, k_glm, (1,), use_glm)
     compute_rhs!(sim; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb, active_mask = active_mask)
-    _copy_rhs_to_stage!(k2_em, k2_sp, sim)
-    use_glm && _copy_glm_rhs_to_stage!(k_glm[2], sim)
+    _save_stage_rhs!(k_em, k_sp, k_glm, 2, use_glm, sim)
 
-    _set_from_stages!(sim, dt, (0.5,), (k2_em,), (k2_sp,))
-    use_glm && _set_glm_from_stages!(sim, dt, (0.5,), (k_glm[2],))
+    _set_all_from_stages!(sim, dt, (0.5,), k_em, k_sp, k_glm, (2,), use_glm)
     compute_rhs!(sim; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb, active_mask = active_mask)
-    _copy_rhs_to_stage!(k3_em, k3_sp, sim)
-    use_glm && _copy_glm_rhs_to_stage!(k_glm[3], sim)
+    _save_stage_rhs!(k_em, k_sp, k_glm, 3, use_glm, sim)
 
-    _set_from_stages!(sim, dt, (1.0,), (k3_em,), (k3_sp,))
-    use_glm && _set_glm_from_stages!(sim, dt, (1.0,), (k_glm[3],))
+    _set_all_from_stages!(sim, dt, (1.0,), k_em, k_sp, k_glm, (3,), use_glm)
     compute_rhs!(sim; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb, active_mask = active_mask)
-    _copy_rhs_to_stage!(k4_em, k4_sp, sim)
-    use_glm && _copy_glm_rhs_to_stage!(k_glm[4], sim)
+    _save_stage_rhs!(k_em, k_sp, k_glm, 4, use_glm, sim)
 
-    _set_from_stages!(
+    _set_all_from_stages!(
         sim, dt, (1.0 / 6.0, 1.0 / 3.0, 1.0 / 3.0, 1.0 / 6.0),
-        (k1_em, k2_em, k3_em, k4_em), (k1_sp, k2_sp, k3_sp, k4_sp),
-    )
-    use_glm && _set_glm_from_stages!(
-        sim, dt, (1.0 / 6.0, 1.0 / 3.0, 1.0 / 3.0, 1.0 / 6.0),
-        (k_glm[1], k_glm[2], k_glm[3], k_glm[4]),
+        k_em, k_sp, k_glm, (1, 2, 3, 4), use_glm,
     )
 
     sim.rk_cache.fsal_valid[] = false
@@ -937,12 +917,9 @@ function rkf45_step!(
         rhs_post_cb = nothing,
         active_mask::Union{Nothing, AMReX.JliMultiFab} = nothing,
     )::Float64
-    if sim.grid.is_gpu && !_IN_GPU_STREAM[]
-        return _with_gpu_stream(sim.grid; sync_on_exit = true) do
-            _rkf45_step_impl!(sim, dt, adaptive, rtol, atol, ext_em_bc_cb, ext_trace_bc_cb, rhs_post_cb, active_mask)
-        end
+    return _run_step_with_stream(sim) do
+        _rkf45_step_impl!(sim, dt, adaptive, rtol, atol, ext_em_bc_cb, ext_trace_bc_cb, rhs_post_cb, active_mask)
     end
-    return _rkf45_step_impl!(sim, dt, adaptive, rtol, atol, ext_em_bc_cb, ext_trace_bc_cb, rhs_post_cb, active_mask)
 end
 
 function _rkf45_step_impl!(
@@ -957,8 +934,6 @@ function _rkf45_step_impl!(
         active_mask::Union{Nothing, AMReX.JliMultiFab},
     )::Float64
     k_em, k_sp = _ensure_rk_stages!(sim, 6)
-    k1_em, k2_em, k3_em, k4_em, k5_em, k6_em = k_em[1], k_em[2], k_em[3], k_em[4], k_em[5], k_em[6]
-    k1_sp, k2_sp, k3_sp, k4_sp, k5_sp, k6_sp = k_sp[1], k_sp[2], k_sp[3], k_sp[4], k_sp[5], k_sp[6]
     use_glm = sim.glm_ch > 0.0 || sim.glm_ce > 0.0
     k_glm = sim.rk_cache.k_glm
     sim.rk_cache.fsal_valid[] = false
@@ -966,70 +941,44 @@ function _rkf45_step_impl!(
     _save_base_state!(sim)
 
     compute_rhs!(sim; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb, active_mask = active_mask)
-    _copy_rhs_to_stage!(k1_em, k1_sp, sim)
-    use_glm && _copy_glm_rhs_to_stage!(k_glm[1], sim)
+    _save_stage_rhs!(k_em, k_sp, k_glm, 1, use_glm, sim)
 
     dt_try = dt
     while true
-        _set_from_stages!(sim, dt_try, (1.0 / 4.0,), (k1_em,), (k1_sp,))
-        use_glm && _set_glm_from_stages!(sim, dt_try, (1.0 / 4.0,), (k_glm[1],))
+        _set_all_from_stages!(sim, dt_try, (1.0 / 4.0,), k_em, k_sp, k_glm, (1,), use_glm)
         compute_rhs!(sim; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb, active_mask = active_mask)
-        _copy_rhs_to_stage!(k2_em, k2_sp, sim)
-        use_glm && _copy_glm_rhs_to_stage!(k_glm[2], sim)
+        _save_stage_rhs!(k_em, k_sp, k_glm, 2, use_glm, sim)
 
-        _set_from_stages!(sim, dt_try, (3.0 / 32.0, 9.0 / 32.0), (k1_em, k2_em), (k1_sp, k2_sp))
-        use_glm && _set_glm_from_stages!(sim, dt_try, (3.0 / 32.0, 9.0 / 32.0), (k_glm[1], k_glm[2]))
+        _set_all_from_stages!(sim, dt_try, (3.0 / 32.0, 9.0 / 32.0), k_em, k_sp, k_glm, (1, 2), use_glm)
         compute_rhs!(sim; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb, active_mask = active_mask)
-        _copy_rhs_to_stage!(k3_em, k3_sp, sim)
-        use_glm && _copy_glm_rhs_to_stage!(k_glm[3], sim)
+        _save_stage_rhs!(k_em, k_sp, k_glm, 3, use_glm, sim)
 
-        _set_from_stages!(
+        _set_all_from_stages!(
             sim, dt_try, (1932.0 / 2197.0, -7200.0 / 2197.0, 7296.0 / 2197.0),
-            (k1_em, k2_em, k3_em), (k1_sp, k2_sp, k3_sp)
-        )
-        use_glm && _set_glm_from_stages!(
-            sim, dt_try, (1932.0 / 2197.0, -7200.0 / 2197.0, 7296.0 / 2197.0),
-            (k_glm[1], k_glm[2], k_glm[3]),
+            k_em, k_sp, k_glm, (1, 2, 3), use_glm,
         )
         compute_rhs!(sim; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb, active_mask = active_mask)
-        _copy_rhs_to_stage!(k4_em, k4_sp, sim)
-        use_glm && _copy_glm_rhs_to_stage!(k_glm[4], sim)
+        _save_stage_rhs!(k_em, k_sp, k_glm, 4, use_glm, sim)
 
-        _set_from_stages!(
+        _set_all_from_stages!(
             sim, dt_try, (439.0 / 216.0, -8.0, 3680.0 / 513.0, -845.0 / 4104.0),
-            (k1_em, k2_em, k3_em, k4_em), (k1_sp, k2_sp, k3_sp, k4_sp)
-        )
-        use_glm && _set_glm_from_stages!(
-            sim, dt_try, (439.0 / 216.0, -8.0, 3680.0 / 513.0, -845.0 / 4104.0),
-            (k_glm[1], k_glm[2], k_glm[3], k_glm[4]),
+            k_em, k_sp, k_glm, (1, 2, 3, 4), use_glm,
         )
         compute_rhs!(sim; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb, active_mask = active_mask)
-        _copy_rhs_to_stage!(k5_em, k5_sp, sim)
-        use_glm && _copy_glm_rhs_to_stage!(k_glm[5], sim)
+        _save_stage_rhs!(k_em, k_sp, k_glm, 5, use_glm, sim)
 
-        _set_from_stages!(
+        _set_all_from_stages!(
             sim, dt_try, (-8.0 / 27.0, 2.0, -3544.0 / 2565.0, 1859.0 / 4104.0, -11.0 / 40.0),
-            (k1_em, k2_em, k3_em, k4_em, k5_em), (k1_sp, k2_sp, k3_sp, k4_sp, k5_sp)
-        )
-        use_glm && _set_glm_from_stages!(
-            sim, dt_try, (-8.0 / 27.0, 2.0, -3544.0 / 2565.0, 1859.0 / 4104.0, -11.0 / 40.0),
-            (k_glm[1], k_glm[2], k_glm[3], k_glm[4], k_glm[5]),
+            k_em, k_sp, k_glm, (1, 2, 3, 4, 5), use_glm,
         )
         compute_rhs!(sim; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb, rhs_post_cb = rhs_post_cb, active_mask = active_mask)
-        _copy_rhs_to_stage!(k6_em, k6_sp, sim)
-        use_glm && _copy_glm_rhs_to_stage!(k_glm[6], sim)
+        _save_stage_rhs!(k_em, k_sp, k_glm, 6, use_glm, sim)
 
         # 5th-order weights: 16/135 k1 + 6656/12825 k3 + 28561/56430 k4 - 9/50 k5 + 2/55 k6
-        _set_from_stages!(
+        _set_all_from_stages!(
             sim, dt_try,
             (16.0 / 135.0, 6656.0 / 12825.0, 28561.0 / 56430.0, -9.0 / 50.0, 2.0 / 55.0),
-            (k1_em, k3_em, k4_em, k5_em, k6_em),
-            (k1_sp, k3_sp, k4_sp, k5_sp, k6_sp),
-        )
-        use_glm && _set_glm_from_stages!(
-            sim, dt_try,
-            (16.0 / 135.0, 6656.0 / 12825.0, 28561.0 / 56430.0, -9.0 / 50.0, 2.0 / 55.0),
-            (k_glm[1], k_glm[3], k_glm[4], k_glm[5], k_glm[6]),
+            k_em, k_sp, k_glm, (1, 3, 4, 5, 6), use_glm,
         )
 
         if !adaptive
@@ -1040,8 +989,8 @@ function _rkf45_step_impl!(
 
         err_norm = _rkf45_error_norm(
             sim, dt_try, rtol, atol,
-            k1_em, k3_em, k4_em, k5_em, k6_em,
-            k1_sp, k3_sp, k4_sp, k5_sp, k6_sp,
+            k_em[1], k_em[3], k_em[4], k_em[5], k_em[6],
+            k_sp[1], k_sp[3], k_sp[4], k_sp[5], k_sp[6],
         )
         if err_norm <= 1.0 || dt_try <= 1.0e-12
             sim.t += dt_try
@@ -1052,48 +1001,13 @@ function _rkf45_step_impl!(
             dt_try *= clamp(0.9 * err_norm^(-0.2), 0.1, 0.5)
         end
     end
+    return
 end
 
 # ------------------------------------------------------------------------------
 # Stiff IMEX ARS(2,2,2) and Strang-IMEX Split Integrators
 # ------------------------------------------------------------------------------
 
-function _set_imex_em!(
-        sim, dt::Float64,
-        w_em::NTuple{M, Float64}, k_em_list,
-        k_glm_list, use_glm::Bool,
-    ) where {M}
-    _set_from_stages!(sim, dt, w_em, k_em_list, ())
-    if use_glm
-        _set_glm_from_stages!(sim, dt, w_em, k_glm_list)
-    end
-    return nothing
-end
-
-@inline function _set_species_only_from_stages!(
-        species_states, dt::Float64,
-        ks_list, ws::NTuple{M, Float64},
-    ) where {M}
-    ws_f64 = ntuple(m -> ws[m] * dt, Val(M))
-    for (s, st) in enumerate(species_states), (p, patch) in enumerate(st.patches)
-        C = patch.C
-        FT = eltype(C)
-        ks = ntuple(m -> ks_list[m][s][p], Val(M))
-        w_ft = ntuple(m -> FT(ws_f64[m]), Val(M))
-        _set_species_from_stages!(C, patch.C0, ks, w_ft)
-    end
-    return nothing
-end
-
-"""
-    imex_ars222_step!(sim, dt; ...) -> dt
-
-Advance `sim` by `dt` using the 2nd-order L-stable Ascher–Ruuth–Spiteri IMEX
-Runge-Kutta scheme `ARS(2,2,2)`. Spatial Maxwell DG and Vlasov streaming terms
-are integrated explicitly while node-local stiff Lorentz acceleration `(E + v × B)`
-and artificial collisions are integrated implicitly per GLL node with zero MPI
-communication inside the implicit solves.
-"""
 function _imex_diff_scale!(
         grid::HermiteGrid, K::AbstractArray{FT}, C::AbstractArray{FT}, inv_ft::FT,
     ) where {FT}
@@ -1157,6 +1071,15 @@ function _strang_sdirk_update!(grid::HermiteGrid, C::AbstractArray{FT}, C0::Abst
     return nothing
 end
 
+"""
+    imex_ars222_step!(sim, dt; ...) -> dt
+
+Advance `sim` by `dt` using the 2nd-order L-stable Ascher–Ruuth–Spiteri IMEX
+Runge-Kutta scheme `ARS(2,2,2)`. Spatial Maxwell DG and Vlasov streaming terms
+are integrated explicitly while node-local stiff Lorentz acceleration `(E + v × B)`
+and artificial collisions are integrated implicitly per GLL node with zero MPI
+communication inside the implicit solves.
+"""
 function imex_ars222_step!(
         sim,
         dt::Float64;
@@ -1165,12 +1088,9 @@ function imex_ars222_step!(
         rhs_post_cb = nothing,
         active_mask::Union{Nothing, AMReX.JliMultiFab} = nothing,
     )::Float64
-    if sim.grid.is_gpu && !_IN_GPU_STREAM[]
-        return _with_gpu_stream(sim.grid; sync_on_exit = true) do
-            _imex_ars222_step_impl!(sim, dt, ext_em_bc_cb, ext_trace_bc_cb, rhs_post_cb, active_mask)
-        end
+    return _run_step_with_stream(sim) do
+        _imex_ars222_step_impl!(sim, dt, ext_em_bc_cb, ext_trace_bc_cb, rhs_post_cb, active_mask)
     end
-    return _imex_ars222_step_impl!(sim, dt, ext_em_bc_cb, ext_trace_bc_cb, rhs_post_cb, active_mask)
 end
 
 function _imex_ars222_step_impl!(
@@ -1187,8 +1107,6 @@ function _imex_ars222_step_impl!(
     grid = sim.grid
 
     k_em, k_sp = _ensure_rk_stages!(sim, 5)
-    kE1_em, kE2_em, kE3_em = k_em[1], k_em[2], k_em[3]
-    kE1_sp, kE2_sp, kE3_sp = k_sp[1], k_sp[2], k_sp[3]
     kI1_sp, kI2_sp = k_sp[4], k_sp[5]
     k_glm = sim.rk_cache.k_glm
 
@@ -1199,12 +1117,10 @@ function _imex_ars222_step_impl!(
         sim; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb,
         rhs_post_cb = rhs_post_cb, active_mask = active_mask,
     )
-    _copy_rhs_to_stage!(kE1_em, kE1_sp, sim)
-    use_glm && _copy_glm_rhs_to_stage!(k_glm[1], sim)
+    _save_stage_rhs!(k_em, k_sp, k_glm, 1, use_glm, sim)
 
     # 2. Implicit Stage 1: EM^(1) = EM0 + γ dt kE1_EM; (I - γ dt L_local) C^(1) = C0 + γ dt kE1_C
-    _set_from_stages!(sim, dt, (γ,), (kE1_em,), (kE1_sp,))
-    use_glm && _set_glm_from_stages!(sim, dt, (γ,), (k_glm[1],))
+    _set_all_from_stages!(sim, dt, (γ,), k_em, k_sp, k_glm, (1,), use_glm)
     dt_g = γ * dt
     inv_dt_g = inv(dt_g)
     for (s, st) in enumerate(sim.species_states)
@@ -1223,17 +1139,12 @@ function _imex_ars222_step_impl!(
         sim; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb,
         rhs_post_cb = rhs_post_cb, active_mask = active_mask,
     )
-    _copy_rhs_to_stage!(kE2_em, kE2_sp, sim)
-    use_glm && _copy_glm_rhs_to_stage!(k_glm[2], sim)
+    _save_stage_rhs!(k_em, k_sp, k_glm, 2, use_glm, sim)
 
     # 4. Implicit Stage 2:
     #    EM^(2) = EM0 + dt (δ kE1 + (1 - δ) kE2)
     #    C_rhs^(2) = C0 + dt (δ kE1 + (1 - δ) kE2 + (1 - γ) kI1)
-    _set_from_stages!(
-        sim, dt, (δ, 1.0 - δ),
-        (kE1_em, kE2_em), (kE1_sp, kE2_sp),
-    )
-    use_glm && _set_glm_from_stages!(sim, dt, (δ, 1.0 - δ), (k_glm[1], k_glm[2]))
+    _set_all_from_stages!(sim, dt, (δ, 1.0 - δ), k_em, k_sp, k_glm, (1, 2), use_glm)
     dt_1g = (1.0 - γ) * dt
     for (s, st) in enumerate(sim.species_states)
         for (p, patch) in enumerate(st.patches)
@@ -1252,14 +1163,9 @@ function _imex_ars222_step_impl!(
         sim; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb,
         rhs_post_cb = rhs_post_cb, active_mask = active_mask,
     )
-    _copy_rhs_to_stage!(kE3_em, kE3_sp, sim)
-    use_glm && _copy_glm_rhs_to_stage!(k_glm[3], sim)
+    _save_stage_rhs!(k_em, k_sp, k_glm, 3, use_glm, sim)
 
-    _set_from_stages!(
-        sim, dt, (1.0 - γ, γ),
-        (kE2_em, kE3_em), (kE2_sp, kE3_sp),
-    )
-    use_glm && _set_glm_from_stages!(sim, dt, (1.0 - γ, γ), (k_glm[2], k_glm[3]))
+    _set_all_from_stages!(sim, dt, (1.0 - γ, γ), k_em, k_sp, k_glm, (2, 3), use_glm)
     for (s, st) in enumerate(sim.species_states), (p, patch) in enumerate(st.patches)
         C = patch.C
         FT = eltype(C)
@@ -1284,20 +1190,16 @@ function _explicit_half_heun!(
         sim; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb,
         rhs_post_cb = rhs_post_cb, active_mask = active_mask,
     )
-    _copy_rhs_to_stage!(k_em[1], k_sp[1], sim)
-    use_glm && _copy_glm_rhs_to_stage!(k_glm[1], sim)
+    _save_stage_rhs!(k_em, k_sp, k_glm, 1, use_glm, sim)
 
-    _set_from_stages!(sim, dt_half, (1.0,), (k_em[1],), (k_sp[1],))
-    use_glm && _set_glm_from_stages!(sim, dt_half, (1.0,), (k_glm[1],))
+    _set_all_from_stages!(sim, dt_half, (1.0,), k_em, k_sp, k_glm, (1,), use_glm)
     compute_explicit_rhs!(
         sim; ext_em_bc_cb = ext_em_bc_cb, ext_trace_bc_cb = ext_trace_bc_cb,
         rhs_post_cb = rhs_post_cb, active_mask = active_mask,
     )
-    _copy_rhs_to_stage!(k_em[2], k_sp[2], sim)
-    use_glm && _copy_glm_rhs_to_stage!(k_glm[2], sim)
+    _save_stage_rhs!(k_em, k_sp, k_glm, 2, use_glm, sim)
 
-    _set_from_stages!(sim, dt_half, (0.5, 0.5), (k_em[1], k_em[2]), (k_sp[1], k_sp[2]))
-    use_glm && _set_glm_from_stages!(sim, dt_half, (0.5, 0.5), (k_glm[1], k_glm[2]))
+    _set_all_from_stages!(sim, dt_half, (0.5, 0.5), k_em, k_sp, k_glm, (1, 2), use_glm)
     return nothing
 end
 
@@ -1319,12 +1221,9 @@ function strang_imex_step!(
         rhs_post_cb = nothing,
         active_mask::Union{Nothing, AMReX.JliMultiFab} = nothing,
     )::Float64
-    if sim.grid.is_gpu && !_IN_GPU_STREAM[]
-        return _with_gpu_stream(sim.grid; sync_on_exit = true) do
-            _strang_imex_step_impl!(sim, dt, local_scheme, ext_em_bc_cb, ext_trace_bc_cb, rhs_post_cb, active_mask)
-        end
+    return _run_step_with_stream(sim) do
+        _strang_imex_step_impl!(sim, dt, local_scheme, ext_em_bc_cb, ext_trace_bc_cb, rhs_post_cb, active_mask)
     end
-    return _strang_imex_step_impl!(sim, dt, local_scheme, ext_em_bc_cb, ext_trace_bc_cb, rhs_post_cb, active_mask)
 end
 
 function _strang_imex_step_impl!(

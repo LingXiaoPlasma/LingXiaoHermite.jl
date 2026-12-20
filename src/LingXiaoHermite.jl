@@ -14,9 +14,9 @@ artificial collisions and optional Viriato-style hypercollisions
 module LingXiaoHermite
 
 using AMReX: AMReX, build_amrcore, cache_level_geometries, n_levels
-using LinearAlgebra: Diagonal, SymTridiagonal, dot, eigen, ldiv!, lu!, norm
+using LinearAlgebra: Diagonal, SymTridiagonal, eigen, ldiv!, lu!, norm
 using LingXiaoBase: @_cpu_batch, AbstractAMReXGrid, AbstractCallback, AbstractPlasmaSimulation,
-    AbstractPlasmaSpecies, AbstractTimedObject, AbstractUnitSystem, Bit, GLLBasis, GLLMortar,
+    AbstractPlasmaSpecies, AbstractUnitSystem, Bit, GLLBasis, GLLMortar,
     LingXiaoBase, NormalizedUnits, cell_node_coord, gll_basis, gll_mortar, ndim_spatial, node_index_1d,
     node_index_2d, node_index_3d, reallocate_fields!, spatial_node_weights, step!,
     total_spatial_cells, units
@@ -25,7 +25,7 @@ using MuladdMacro: @muladd
 using PrecompileTools: @compile_workload, @setup_workload
 using Printf: @printf, @sprintf
 using StaticArrays: MMatrix, MVector, SMatrix, SVector
-using TimerOutputs: TimerOutput, @timeit, print_timer, reset_timer!
+using TimerOutputs: TimerOutput, @timeit
 
 include("mode_index.jl")
 include("hermite.jl")

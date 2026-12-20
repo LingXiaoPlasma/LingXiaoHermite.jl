@@ -3,11 +3,12 @@
 # ==============================================================================
 
 """
-    MaxwellFields{ND}
+    FaceBoundary(kind = :outflow; E_ext = (0, 0, 0), B_ext = (0, 0, 0),
+                 shield_B0 = false, C_in = Vector{Vector{Float64}}())
 
-Electromagnetic fields (`Ex, Ey, Ez, Bx, By, Bz`), macroscopic moments
-(`Jx, Jy, Jz, rho`), and RK scratch buffers stored in AMReX `MultiFab`s
-(`ncomp = P^ND`, `nghost = 1` for E/B, `nghost = 0` for J/rho/RHS).
+Per-face physical boundary condition descriptor used inside `BoundaryConfig`.
+Supported `kind` values are `:periodic`, `:outflow`, `:perfect_conductor`, `:reflect`,
+`:inflow`, `:open`, and `:absorbing`.
 """
 struct FaceBoundary
     kind::Symbol
@@ -15,6 +16,15 @@ struct FaceBoundary
     B_ext::NTuple{3, Float64}
     shield_B0::Bool
     C_in::Vector{Vector{Float64}}
+end
+
+function Base.:(==)(a::FaceBoundary, b::FaceBoundary)
+    return a.kind === b.kind && a.E_ext == b.E_ext && a.B_ext == b.B_ext &&
+        a.shield_B0 == b.shield_B0 && a.C_in == b.C_in
+end
+
+function Base.hash(a::FaceBoundary, h::UInt)
+    return hash(a.C_in, hash(a.shield_B0, hash(a.B_ext, hash(a.E_ext, hash(a.kind, hash(:FaceBoundary, h))))))
 end
 
 function FaceBoundary(
@@ -35,9 +45,20 @@ function FaceBoundary(
     )
 end
 
-struct BoundaryConfig{ND}
-    faces::NTuple{6, FaceBoundary}
+"""
+    BoundaryConfig{ND}(; x_lo = FaceBoundary(:outflow), x_hi = ...,
+                       y_lo = ..., y_hi = ..., z_lo = ..., z_hi = ...)
+
+Per-face boundary condition container holding the six `FaceBoundary`
+descriptors `(x_lo, x_hi, y_lo, y_hi, z_lo, z_hi)` for an `ND`-dimensional
+`HermiteSimulation`.
+"""
+mutable struct BoundaryConfig{ND}
+    const faces::NTuple{6, FaceBoundary}
 end
+
+Base.:(==)(a::BoundaryConfig{ND}, b::BoundaryConfig{ND}) where {ND} = a.faces == b.faces
+Base.hash(a::BoundaryConfig{ND}, h::UInt) where {ND} = hash(a.faces, hash(:BoundaryConfig, hash(ND, h)))
 
 function BoundaryConfig{ND}(
         ;
@@ -51,42 +72,50 @@ function BoundaryConfig{ND}(
     return BoundaryConfig{ND}((x_lo, x_hi, y_lo, y_hi, z_lo, z_hi))
 end
 
-struct MaxwellFields{ND}
-    P::Int
-    n_nodes::Int
-    Ex::AMReX.JlMultiFabAllocated
-    Ey::AMReX.JlMultiFabAllocated
-    Ez::AMReX.JlMultiFabAllocated
-    Bx::AMReX.JlMultiFabAllocated
-    By::AMReX.JlMultiFabAllocated
-    Bz::AMReX.JlMultiFabAllocated
-    B0x::AMReX.JlMultiFabAllocated
-    B0y::AMReX.JlMultiFabAllocated
-    B0z::AMReX.JlMultiFabAllocated
-    has_B0::Base.RefValue{Bool}
-    psi_B::AMReX.JlMultiFabAllocated
-    phi_E::AMReX.JlMultiFabAllocated
-    Jx::AMReX.JlMultiFabAllocated
-    Jy::AMReX.JlMultiFabAllocated
-    Jz::AMReX.JlMultiFabAllocated
-    rho::AMReX.JlMultiFabAllocated
+"""
+    MaxwellFields{ND}
+
+Electromagnetic fields (`Ex, Ey, Ez, Bx, By, Bz`), macroscopic moments
+(`Jx, Jy, Jz, rho`), and RK scratch buffers stored in AMReX `MultiFab`s
+(`ncomp = P^ND`, `nghost = 1` for E/B, `nghost = 0` for J/rho/RHS).
+"""
+mutable struct MaxwellFields{ND}
+    const P::Int
+    const n_nodes::Int
+    const Ex::AMReX.JlMultiFabAllocated
+    const Ey::AMReX.JlMultiFabAllocated
+    const Ez::AMReX.JlMultiFabAllocated
+    const Bx::AMReX.JlMultiFabAllocated
+    const By::AMReX.JlMultiFabAllocated
+    const Bz::AMReX.JlMultiFabAllocated
+    const B0x::AMReX.JlMultiFabAllocated
+    const B0y::AMReX.JlMultiFabAllocated
+    const B0z::AMReX.JlMultiFabAllocated
+    const has_B0::Base.RefValue{Bool}
+    const psi_B::AMReX.JlMultiFabAllocated
+    const phi_E::AMReX.JlMultiFabAllocated
+    const Jx::AMReX.JlMultiFabAllocated
+    const Jy::AMReX.JlMultiFabAllocated
+    const Jz::AMReX.JlMultiFabAllocated
+    const rho::AMReX.JlMultiFabAllocated
     # RK base-state and RHS buffers
-    Ex0::AMReX.JlMultiFabAllocated
-    Ey0::AMReX.JlMultiFabAllocated
-    Ez0::AMReX.JlMultiFabAllocated
-    Bx0::AMReX.JlMultiFabAllocated
-    By0::AMReX.JlMultiFabAllocated
-    Bz0::AMReX.JlMultiFabAllocated
-    psi_B0::AMReX.JlMultiFabAllocated
-    phi_E0::AMReX.JlMultiFabAllocated
-    rhs_Ex::AMReX.JlMultiFabAllocated
-    rhs_Ey::AMReX.JlMultiFabAllocated
-    rhs_Ez::AMReX.JlMultiFabAllocated
-    rhs_Bx::AMReX.JlMultiFabAllocated
-    rhs_By::AMReX.JlMultiFabAllocated
-    rhs_Bz::AMReX.JlMultiFabAllocated
-    rhs_psi_B::AMReX.JlMultiFabAllocated
-    rhs_phi_E::AMReX.JlMultiFabAllocated
+    const Ex0::AMReX.JlMultiFabAllocated
+    const Ey0::AMReX.JlMultiFabAllocated
+    const Ez0::AMReX.JlMultiFabAllocated
+    const Bx0::AMReX.JlMultiFabAllocated
+    const By0::AMReX.JlMultiFabAllocated
+    const Bz0::AMReX.JlMultiFabAllocated
+    const psi_B0::AMReX.JlMultiFabAllocated
+    const phi_E0::AMReX.JlMultiFabAllocated
+    const rhs_Ex::AMReX.JlMultiFabAllocated
+    const rhs_Ey::AMReX.JlMultiFabAllocated
+    const rhs_Ez::AMReX.JlMultiFabAllocated
+    const rhs_Bx::AMReX.JlMultiFabAllocated
+    const rhs_By::AMReX.JlMultiFabAllocated
+    const rhs_Bz::AMReX.JlMultiFabAllocated
+    const rhs_psi_B::AMReX.JlMultiFabAllocated
+    const rhs_phi_E::AMReX.JlMultiFabAllocated
+    const _glm_buf::Vector{Float64}
 end
 
 function _alloc_em_mf(grid::HermiteGrid, ncomp::Int, nghost::Int; init_val::Float64 = 0.0)
@@ -134,6 +163,7 @@ function MaxwellFields(grid::HermiteGrid{ND}) where {ND}
         _alloc_em_mf(grid, nn, 0),
         _alloc_em_mf(grid, nn, 0),
         _alloc_em_mf(grid, nn, 0),
+        zeros(Float64, 5),
     )
 end
 
@@ -241,11 +271,13 @@ function _fill_single_em_ghost!(
 end
 
 """
-    fill_em_ghosts!(fields::MaxwellFields{ND}, grid::HermiteGrid{ND}; bc_type=:outflow, ext_em_bc_cb=nothing)
+    init_background_B!(fields::MaxwellFields{ND}, grid::HermiteGrid{ND}, basis;
+                       Bx = 0.0, By = 0.0, Bz = 0.0)
+    init_background_B!(fields::MaxwellFields{ND}, grid::HermiteGrid{ND}, B0_fn::Function)
 
-Exchange inter-patch, periodic, and MPI guard cells of `Ex, Ey, Ez, Bx, By, Bz`
-via `AMReX.fill_boundary!`, and apply non-periodic domain boundary conditions
-(`:outflow`, `:perfect_conductor`, or an external coupling callback `ext_em_bc_cb(fields, grid)`).
+Populate the static background magnetic field `B0 = (B0x, B0y, B0z)` on all valid and
+guard GLL nodes, exchange guard cells via `AMReX.fill_boundary!`, and set
+`fields.has_B0[] = true` for `B = B0 + B1` field splitting.
 """
 function init_background_B!(
         fields::MaxwellFields{ND},
@@ -274,7 +306,6 @@ function init_background_B!(
     nn = fields.n_nodes
     basis = gll_basis(Val(P), Float64)
     ξ = basis.ξ
-    plo = grid.prob_lo
     geom = AMReX.geometry(grid, grid.coupling_level)
     dx = AMReX.cell_sizes(geom)
 
@@ -285,19 +316,12 @@ function init_background_B!(
         rx_g = (first(rx) - 1):(last(rx) + 1)
         ry_g = ND >= 2 ? ((first(ry) - 1):(last(ry) + 1)) : ry
         rz_g = ND == 3 ? ((first(rz) - 1):(last(rz) + 1)) : rz
-        @inbounds for k in rz_g, j in ry_g, i in rx_g
-            for s in 1:nn
-                ax = ND == 1 ? s : ((s - 1) % P + 1)
-                ay = ND >= 2 ? (((s - 1) ÷ P) % P + 1) : 1
-                az = ND == 3 ? ((s - 1) ÷ (P * P) + 1) : 1
-                x = plo[1] + (i + 0.5 * (ξ[ax] + 1.0)) * dx[1]
-                y = ND >= 2 ? (plo[2] + (j + 0.5 * (ξ[ay] + 1.0)) * dx[2]) : 0.0
-                z = ND == 3 ? (plo[3] + (k + 0.5 * (ξ[az] + 1.0)) * dx[3]) : 0.0
-                bv = B0_fn(x, y, z)
-                b0x[i, j, k, s] = Float64(bv[1])
-                b0y[i, j, k, s] = Float64(bv[2])
-                b0z[i, j, k, s] = Float64(bv[3])
-            end
+        @inbounds for k in rz_g, j in ry_g, i in rx_g, s in 1:nn
+            x, y, z = _node_xyz(grid, ξ, dx, i, j, k, s)
+            bv = B0_fn(x, y, z)
+            b0x[i, j, k, s] = Float64(bv[1])
+            b0y[i, j, k, s] = Float64(bv[2])
+            b0z[i, j, k, s] = Float64(bv[3])
         end
     end
     AMReX.fill_boundary!(fields.B0x, geom)
@@ -398,7 +422,24 @@ end
     return nothing
 end
 
-function _fill_em_ghosts_config!(
+@inline function _set_em_ext_node!(
+        ex, ey, ez, bx, by, bz, b0x, b0y, b0z, psi, phi,
+        i::Int, j::Int, k::Int, sd::Int,
+        Eext::NTuple{3, Float64}, Bext::NTuple{3, Float64},
+        shield::Bool, glm_B::Bool, glm_E::Bool,
+    )
+    @inbounds begin
+        ex[i, j, k, sd] = Eext[1]; ey[i, j, k, sd] = Eext[2]; ez[i, j, k, sd] = Eext[3]
+        bx[i, j, k, sd] = Bext[1] - (shield ? b0x[i, j, k, sd] : 0.0)
+        by[i, j, k, sd] = Bext[2] - (shield ? b0y[i, j, k, sd] : 0.0)
+        bz[i, j, k, sd] = Bext[3] - (shield ? b0z[i, j, k, sd] : 0.0)
+        glm_B && (psi[i, j, k, sd] = 0.0)
+        glm_E && (phi[i, j, k, sd] = 0.0)
+    end
+    return nothing
+end
+
+@noinline function _fill_em_ghosts_config!(
         fields::MaxwellFields{ND},
         grid::HermiteGrid{ND},
         bc_config::BoundaryConfig{ND},
@@ -459,76 +500,39 @@ function _fill_em_ghosts_config!(
                     else
                         shield = fb.shield_B0 && has_B0
                         Eext = fb.E_ext; Bext = fb.B_ext
+                        dst_side = is_lo ? P : 1
                         if ax == 1 && ((is_lo && first(rx) == xlo) || (!is_lo && last(rx) == xhi))
                             ig = is_lo ? xlo - 1 : xhi + 1
-                            ax_src = is_lo ? 1 : P; ax_dst = is_lo ? P : 1
                             for k in rz, j in ry
                                 if ND == 1
-                                    ex[ig, j, k, ax_dst] = Eext[1]; ey[ig, j, k, ax_dst] = Eext[2]; ez[ig, j, k, ax_dst] = Eext[3]
-                                    bx[ig, j, k, ax_dst] = Bext[1] - (shield ? b0x[ig, j, k, ax_dst] : 0.0)
-                                    by[ig, j, k, ax_dst] = Bext[2] - (shield ? b0y[ig, j, k, ax_dst] : 0.0)
-                                    bz[ig, j, k, ax_dst] = Bext[3] - (shield ? b0z[ig, j, k, ax_dst] : 0.0)
-                                    glm_B && (psi[ig, j, k, ax_dst] = 0.0)
-                                    glm_E && (phi[ig, j, k, ax_dst] = 0.0)
+                                    _set_em_ext_node!(ex, ey, ez, bx, by, bz, b0x, b0y, b0z, psi, phi, ig, j, k, dst_side, Eext, Bext, shield, glm_B, glm_E)
                                 elseif ND == 2
                                     for ay in 1:P
-                                        sd = node_index_2d(ax_dst, ay, P)
-                                        ex[ig, j, k, sd] = Eext[1]; ey[ig, j, k, sd] = Eext[2]; ez[ig, j, k, sd] = Eext[3]
-                                        bx[ig, j, k, sd] = Bext[1] - (shield ? b0x[ig, j, k, sd] : 0.0)
-                                        by[ig, j, k, sd] = Bext[2] - (shield ? b0y[ig, j, k, sd] : 0.0)
-                                        bz[ig, j, k, sd] = Bext[3] - (shield ? b0z[ig, j, k, sd] : 0.0)
-                                        glm_B && (psi[ig, j, k, sd] = 0.0)
-                                        glm_E && (phi[ig, j, k, sd] = 0.0)
+                                        _set_em_ext_node!(ex, ey, ez, bx, by, bz, b0x, b0y, b0z, psi, phi, ig, j, k, node_index_2d(dst_side, ay, P), Eext, Bext, shield, glm_B, glm_E)
                                     end
                                 else
                                     for az in 1:P, ay in 1:P
-                                        sd = node_index_3d(ax_dst, ay, az, P)
-                                        ex[ig, j, k, sd] = Eext[1]; ey[ig, j, k, sd] = Eext[2]; ez[ig, j, k, sd] = Eext[3]
-                                        bx[ig, j, k, sd] = Bext[1] - (shield ? b0x[ig, j, k, sd] : 0.0)
-                                        by[ig, j, k, sd] = Bext[2] - (shield ? b0y[ig, j, k, sd] : 0.0)
-                                        bz[ig, j, k, sd] = Bext[3] - (shield ? b0z[ig, j, k, sd] : 0.0)
-                                        glm_B && (psi[ig, j, k, sd] = 0.0)
-                                        glm_E && (phi[ig, j, k, sd] = 0.0)
+                                        _set_em_ext_node!(ex, ey, ez, bx, by, bz, b0x, b0y, b0z, psi, phi, ig, j, k, node_index_3d(dst_side, ay, az, P), Eext, Bext, shield, glm_B, glm_E)
                                     end
                                 end
                             end
                         elseif ax == 2 && ND >= 2 && ((is_lo && first(ry) == ylo) || (!is_lo && last(ry) == yhi))
                             jg = is_lo ? ylo - 1 : yhi + 1
-                            ay_dst = is_lo ? P : 1
                             for k in rz, i in rx
                                 if ND == 2
                                     for axn in 1:P
-                                        sd = node_index_2d(axn, ay_dst, P)
-                                        ex[i, jg, k, sd] = Eext[1]; ey[i, jg, k, sd] = Eext[2]; ez[i, jg, k, sd] = Eext[3]
-                                        bx[i, jg, k, sd] = Bext[1] - (shield ? b0x[i, jg, k, sd] : 0.0)
-                                        by[i, jg, k, sd] = Bext[2] - (shield ? b0y[i, jg, k, sd] : 0.0)
-                                        bz[i, jg, k, sd] = Bext[3] - (shield ? b0z[i, jg, k, sd] : 0.0)
-                                        glm_B && (psi[i, jg, k, sd] = 0.0)
-                                        glm_E && (phi[i, jg, k, sd] = 0.0)
+                                        _set_em_ext_node!(ex, ey, ez, bx, by, bz, b0x, b0y, b0z, psi, phi, i, jg, k, node_index_2d(axn, dst_side, P), Eext, Bext, shield, glm_B, glm_E)
                                     end
                                 else
                                     for az in 1:P, axn in 1:P
-                                        sd = node_index_3d(axn, ay_dst, az, P)
-                                        ex[i, jg, k, sd] = Eext[1]; ey[i, jg, k, sd] = Eext[2]; ez[i, jg, k, sd] = Eext[3]
-                                        bx[i, jg, k, sd] = Bext[1] - (shield ? b0x[i, jg, k, sd] : 0.0)
-                                        by[i, jg, k, sd] = Bext[2] - (shield ? b0y[i, jg, k, sd] : 0.0)
-                                        bz[i, jg, k, sd] = Bext[3] - (shield ? b0z[i, jg, k, sd] : 0.0)
-                                        glm_B && (psi[i, jg, k, sd] = 0.0)
-                                        glm_E && (phi[i, jg, k, sd] = 0.0)
+                                        _set_em_ext_node!(ex, ey, ez, bx, by, bz, b0x, b0y, b0z, psi, phi, i, jg, k, node_index_3d(axn, dst_side, az, P), Eext, Bext, shield, glm_B, glm_E)
                                     end
                                 end
                             end
                         elseif ax == 3 && ND == 3 && ((is_lo && first(rz) == zlo) || (!is_lo && last(rz) == zhi))
                             kg = is_lo ? zlo - 1 : zhi + 1
-                            az_dst = is_lo ? P : 1
                             for j in ry, i in rx, ay in 1:P, axn in 1:P
-                                sd = node_index_3d(axn, ay, az_dst, P)
-                                ex[i, j, kg, sd] = Eext[1]; ey[i, j, kg, sd] = Eext[2]; ez[i, j, kg, sd] = Eext[3]
-                                bx[i, j, kg, sd] = Bext[1] - (shield ? b0x[i, j, kg, sd] : 0.0)
-                                by[i, j, kg, sd] = Bext[2] - (shield ? b0y[i, j, kg, sd] : 0.0)
-                                bz[i, j, kg, sd] = Bext[3] - (shield ? b0z[i, j, kg, sd] : 0.0)
-                                glm_B && (psi[i, j, kg, sd] = 0.0)
-                                glm_E && (phi[i, j, kg, sd] = 0.0)
+                                _set_em_ext_node!(ex, ey, ez, bx, by, bz, b0x, b0y, b0z, psi, phi, i, j, kg, node_index_3d(axn, ay, dst_side, P), Eext, Bext, shield, glm_B, glm_E)
                             end
                         end
                     end
@@ -539,6 +543,93 @@ function _fill_em_ghosts_config!(
     return nothing
 end
 
+@inline function _fill_em_boundaries!(fields::MaxwellFields, geom::AMReX.JlGeometry, glm_B::Bool, glm_E::Bool)
+    AMReX.fill_boundary!(fields.Ex, geom)
+    AMReX.fill_boundary!(fields.Ey, geom)
+    AMReX.fill_boundary!(fields.Ez, geom)
+    AMReX.fill_boundary!(fields.Bx, geom)
+    AMReX.fill_boundary!(fields.By, geom)
+    AMReX.fill_boundary!(fields.Bz, geom)
+    glm_B && AMReX.fill_boundary!(fields.psi_B, geom)
+    glm_E && AMReX.fill_boundary!(fields.phi_E, geom)
+    return nothing
+end
+
+function _fill_em_domain_ghosts_cpu!(
+        fields::MaxwellFields{ND},
+        grid::HermiteGrid{ND},
+        bc_type::Symbol,
+        glm_B::Bool,
+        glm_E::Bool,
+    ) where {ND}
+    geom = AMReX.geometry(grid, grid.coupling_level)
+    dom_bounds = grid.dom_bounds
+    per = grid.is_periodic
+    P = grid.P
+    is_pec = bc_type === :perfect_conductor || bc_type === :reflect
+    s_ex = is_pec ? (1.0, -1.0, -1.0) : (1.0, 1.0, 1.0)
+    s_ey = is_pec ? (-1.0, 1.0, -1.0) : (1.0, 1.0, 1.0)
+    s_ez = is_pec ? (-1.0, -1.0, 1.0) : (1.0, 1.0, 1.0)
+    s_bx = is_pec ? (-1.0, 1.0, 1.0) : (1.0, 1.0, 1.0)
+    s_by = is_pec ? (1.0, -1.0, 1.0) : (1.0, 1.0, 1.0)
+    s_bz = is_pec ? (1.0, 1.0, -1.0) : (1.0, 1.0, 1.0)
+    s_g = is_pec ? (-1.0, -1.0, -1.0) : (1.0, 1.0, 1.0)
+
+    _fill_single_em_ghost!(fields.Ex, geom, dom_bounds, P, Val(ND), per, s_ex)
+    _fill_single_em_ghost!(fields.Ey, geom, dom_bounds, P, Val(ND), per, s_ey)
+    _fill_single_em_ghost!(fields.Ez, geom, dom_bounds, P, Val(ND), per, s_ez)
+    _fill_single_em_ghost!(fields.Bx, geom, dom_bounds, P, Val(ND), per, s_bx)
+    _fill_single_em_ghost!(fields.By, geom, dom_bounds, P, Val(ND), per, s_by)
+    _fill_single_em_ghost!(fields.Bz, geom, dom_bounds, P, Val(ND), per, s_bz)
+    glm_B && _fill_single_em_ghost!(fields.psi_B, geom, dom_bounds, P, Val(ND), per, s_g)
+    glm_E && _fill_single_em_ghost!(fields.phi_E, geom, dom_bounds, P, Val(ND), per, s_g)
+    return nothing
+end
+
+function _fill_em_ghosts_core!(
+        fields::MaxwellFields{ND},
+        grid::HermiteGrid{ND},
+        bc_type::Symbol,
+        bc_config::Union{Nothing, BoundaryConfig{ND}},
+        ext_em_bc_cb,
+        glm_B::Bool,
+        glm_E::Bool,
+    ) where {ND}
+    geom = AMReX.geometry(grid, grid.coupling_level)
+    if ext_em_bc_cb !== nothing
+        ext_em_bc_cb(fields, grid)
+        _fill_em_boundaries!(fields, geom, glm_B, glm_E)
+        return nothing
+    end
+    if bc_config !== nothing && !grid.is_gpu
+        _fill_em_boundaries!(fields, geom, glm_B, glm_E)
+        _cold_call!(_fill_em_ghosts_config!, fields, grid, bc_config, glm_B, glm_E)
+        return nothing
+    end
+    per = grid.is_periodic
+    all_per = per[1] && (ND < 2 || per[2]) && (ND < 3 || per[3])
+    if grid.is_gpu
+        _fill_em_boundaries!(fields, geom, glm_B, glm_E)
+        if !all_per
+            _gpu_fill_em_domain_ghosts!(grid, fields, bc_type, glm_B, glm_E)
+        end
+        return nothing
+    end
+    if all_per
+        _fill_em_boundaries!(fields, geom, glm_B, glm_E)
+        return nothing
+    end
+    _fill_em_domain_ghosts_cpu!(fields, grid, bc_type, glm_B, glm_E)
+    return nothing
+end
+
+"""
+    fill_em_ghosts!(fields::MaxwellFields{ND}, grid::HermiteGrid{ND}; bc_type=:outflow, ext_em_bc_cb=nothing)
+
+Exchange inter-patch, periodic, and MPI guard cells of `Ex, Ey, Ez, Bx, By, Bz`
+via `AMReX.fill_boundary!`, and apply non-periodic domain boundary conditions
+(`:outflow`, `:perfect_conductor`, or an external coupling callback `ext_em_bc_cb(fields, grid)`).
+"""
 function fill_em_ghosts!(
         fields::MaxwellFields{ND},
         grid::HermiteGrid{ND};
@@ -548,77 +639,5 @@ function fill_em_ghosts!(
         glm_B::Bool = false,
         glm_E::Bool = false,
     ) where {ND}
-    geom = AMReX.geometry(grid, grid.coupling_level)
-    if ext_em_bc_cb !== nothing
-        ext_em_bc_cb(fields, grid)
-        AMReX.fill_boundary!(fields.Ex, geom)
-        AMReX.fill_boundary!(fields.Ey, geom)
-        AMReX.fill_boundary!(fields.Ez, geom)
-        AMReX.fill_boundary!(fields.Bx, geom)
-        AMReX.fill_boundary!(fields.By, geom)
-        AMReX.fill_boundary!(fields.Bz, geom)
-        glm_B && AMReX.fill_boundary!(fields.psi_B, geom)
-        glm_E && AMReX.fill_boundary!(fields.phi_E, geom)
-        return nothing
-    end
-    if bc_config !== nothing && !grid.is_gpu
-        AMReX.fill_boundary!(fields.Ex, geom)
-        AMReX.fill_boundary!(fields.Ey, geom)
-        AMReX.fill_boundary!(fields.Ez, geom)
-        AMReX.fill_boundary!(fields.Bx, geom)
-        AMReX.fill_boundary!(fields.By, geom)
-        AMReX.fill_boundary!(fields.Bz, geom)
-        glm_B && AMReX.fill_boundary!(fields.psi_B, geom)
-        glm_E && AMReX.fill_boundary!(fields.phi_E, geom)
-        _fill_em_ghosts_config!(fields, grid, bc_config, glm_B, glm_E)
-        return nothing
-    end
-    dom_bounds = grid.dom_bounds
-    per = grid.is_periodic
-    if grid.is_gpu
-        AMReX.fill_boundary!(fields.Ex, geom)
-        AMReX.fill_boundary!(fields.Ey, geom)
-        AMReX.fill_boundary!(fields.Ez, geom)
-        AMReX.fill_boundary!(fields.Bx, geom)
-        AMReX.fill_boundary!(fields.By, geom)
-        AMReX.fill_boundary!(fields.Bz, geom)
-        glm_B && AMReX.fill_boundary!(fields.psi_B, geom)
-        glm_E && AMReX.fill_boundary!(fields.phi_E, geom)
-        all_per = per[1] && (ND < 2 || per[2]) && (ND < 3 || per[3])
-        if !all_per
-            _gpu_fill_em_domain_ghosts!(grid, fields, bc_type, glm_B, glm_E)
-        end
-        return nothing
-    end
-    P = grid.P
-    if bc_type === :perfect_conductor || bc_type === :reflect
-        # PEC: tangential E odd (-1), normal E even (+1); normal B odd (-1), tangential B even (+1)
-        _fill_single_em_ghost!(fields.Ex, geom, dom_bounds, P, Val(ND), per, (1.0, -1.0, -1.0))
-        _fill_single_em_ghost!(fields.Ey, geom, dom_bounds, P, Val(ND), per, (-1.0, 1.0, -1.0))
-        _fill_single_em_ghost!(fields.Ez, geom, dom_bounds, P, Val(ND), per, (-1.0, -1.0, 1.0))
-        _fill_single_em_ghost!(fields.Bx, geom, dom_bounds, P, Val(ND), per, (-1.0, 1.0, 1.0))
-        _fill_single_em_ghost!(fields.By, geom, dom_bounds, P, Val(ND), per, (1.0, -1.0, 1.0))
-        _fill_single_em_ghost!(fields.Bz, geom, dom_bounds, P, Val(ND), per, (1.0, 1.0, -1.0))
-        if glm_B
-            _fill_single_em_ghost!(fields.psi_B, geom, dom_bounds, P, Val(ND), per, (-1.0, -1.0, -1.0))
-        end
-        if glm_E
-            _fill_single_em_ghost!(fields.phi_E, geom, dom_bounds, P, Val(ND), per, (-1.0, -1.0, -1.0))
-        end
-    else
-        ones3 = (1.0, 1.0, 1.0)
-        _fill_single_em_ghost!(fields.Ex, geom, dom_bounds, P, Val(ND), per, ones3)
-        _fill_single_em_ghost!(fields.Ey, geom, dom_bounds, P, Val(ND), per, ones3)
-        _fill_single_em_ghost!(fields.Ez, geom, dom_bounds, P, Val(ND), per, ones3)
-        _fill_single_em_ghost!(fields.Bx, geom, dom_bounds, P, Val(ND), per, ones3)
-        _fill_single_em_ghost!(fields.By, geom, dom_bounds, P, Val(ND), per, ones3)
-        _fill_single_em_ghost!(fields.Bz, geom, dom_bounds, P, Val(ND), per, ones3)
-        if glm_B
-            _fill_single_em_ghost!(fields.psi_B, geom, dom_bounds, P, Val(ND), per, ones3)
-        end
-        if glm_E
-            _fill_single_em_ghost!(fields.phi_E, geom, dom_bounds, P, Val(ND), per, ones3)
-        end
-    end
-    return nothing
+    return _fill_em_ghosts_core!(fields, grid, bc_type, bc_config, ext_em_bc_cb, glm_B, glm_E)
 end
