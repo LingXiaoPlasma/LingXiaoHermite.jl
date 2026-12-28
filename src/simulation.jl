@@ -640,6 +640,294 @@ function init_maxwellian!(
     return sim
 end
 
+# ------------------------------------------------------------------------------
+# General Non-Maxwellian VDF Initialization & Mean Field / Coefficient Helpers
+# ------------------------------------------------------------------------------
+
+function _host_mf_0(mf::AMReX.JlMultiFab)
+    return AMReX.is_device_accessible(mf) ?
+        AMReX.copy_mf_to_host!(AMReX.pinned_multifab(mf; nghost = 0), mf; nghost = 0, sync = true) :
+        mf
+end
+
+function _infer_mean_B(sim::HermiteSimulation{ND, FT, P})::NTuple{3, Float64} where {ND, FT, P}
+    grid = sim.grid
+    grid.is_gpu && AMReX.sync_julia_stream!()
+    dx = AMReX.cell_sizes(grid, grid.coupling_level)
+    vol_x = prod(d -> dx[d] * 0.5, 1:ND)
+    w_sp = spatial_node_weights(sim.basis_f64, Val(ND))
+    nn = P^ND
+    has_b0 = sim.fields.has_B0[]
+    bx_mf = _host_mf_0(sim.fields.Bx)
+    by_mf = _host_mf_0(sim.fields.By)
+    bz_mf = _host_mf_0(sim.fields.Bz)
+    b0x_mf = has_b0 ? _host_mf_0(sim.fields.B0x) : bx_mf
+    b0y_mf = has_b0 ? _host_mf_0(sim.fields.B0y) : by_mf
+    b0z_mf = has_b0 ? _host_mf_0(sim.fields.B0z) : bz_mf
+    loc_vol = 0.0
+    loc_bx = 0.0
+    loc_by = 0.0
+    loc_bz = 0.0
+    AMReX.each_fab(bx_mf) do mfi, vbx, bx
+        by = AMReX.array4(by_mf, mfi)
+        bz = AMReX.array4(bz_mf, mfi)
+        b0x = has_b0 ? AMReX.array4(b0x_mf, mfi) : bx
+        b0y = has_b0 ? AMReX.array4(b0y_mf, mfi) : by
+        b0z = has_b0 ? AMReX.array4(b0z_mf, mfi) : bz
+        rx, ry, rz = AMReX.bounds(vbx)
+        @inbounds for k in rz, j in ry, i in rx, s in 1:nn
+            wt = w_sp[s] * vol_x
+            loc_vol += wt
+            loc_bx += wt * (bx[i, j, k, s] + (has_b0 ? b0x[i, j, k, s] : 0.0))
+            loc_by += wt * (by[i, j, k, s] + (has_b0 ? b0y[i, j, k, s] : 0.0))
+            loc_bz += wt * (bz[i, j, k, s] + (has_b0 ? b0z[i, j, k, s] : 0.0))
+        end
+    end
+    if Int(AMReX.parallel_nprocs()) > 1
+        tot_vol = Float64(AMReX.parallel_reduce_sum_real(loc_vol))
+        tot_bx = Float64(AMReX.parallel_reduce_sum_real(loc_bx))
+        tot_by = Float64(AMReX.parallel_reduce_sum_real(loc_by))
+        tot_bz = Float64(AMReX.parallel_reduce_sum_real(loc_bz))
+    else
+        tot_vol, tot_bx, tot_by, tot_bz = loc_vol, loc_bx, loc_by, loc_bz
+    end
+    tot_vol > 1.0e-30 || return (0.0, 0.0, 0.0)
+    return (tot_bx / tot_vol, tot_by / tot_vol, tot_bz / tot_vol)
+end
+
+function _resolve_b_hat(
+        sim::HermiteSimulation,
+        b_hat::Union{Nothing, NTuple{3, Real}},
+    )::NTuple{3, Float64}
+    if b_hat !== nothing
+        bv = SVector{3, Float64}(Float64(b_hat[1]), Float64(b_hat[2]), Float64(b_hat[3]))
+        bn = norm(bv)
+        bn > 0.0 || throw(ArgumentError("b_hat must be nonzero, got $b_hat"))
+        return (bv[1] / bn, bv[2] / bn, bv[3] / bn)
+    end
+    bm = _infer_mean_B(sim)
+    bn = norm(SVector{3, Float64}(bm[1], bm[2], bm[3]))
+    if bn > 1.0e-30
+        return (bm[1] / bn, bm[2] / bn, bm[3] / bn)
+    end
+    return (0.0, 0.0, 1.0)
+end
+
+function _mean_species_coeffs(
+        sim::HermiteSimulation{ND, FT, P},
+        species_idx::Int,
+    )::Array{Float64, 3} where {ND, FT, P}
+    grid = sim.grid
+    grid.is_gpu && AMReX.sync_julia_stream!()
+    st = sim.species_states[species_idx]
+    sp = st.species
+    Mx, My, Mz = sp.M
+    dx = AMReX.cell_sizes(grid, grid.coupling_level)
+    vol_x = prod(d -> dx[d] * 0.5, 1:ND)
+    w_sp = spatial_node_weights(sim.basis_f64, Val(ND))
+    nn = P^ND
+    loc_vol = 0.0
+    loc_C = zeros(Float64, Mx, My, Mz)
+
+    if st isa SpeciesState
+        for patch in st.patches
+            C = grid.is_gpu ? Array(patch.C) : patch.C
+            nx, ny, nz = length(patch.rx), length(patch.ry), length(patch.rz)
+            @inbounds for kz in 1:nz, jy in 1:ny, ix in 1:nx, s in 1:nn
+                wt = w_sp[s] * vol_x
+                loc_vol += wt
+                for p in 1:Mz, m in 1:My, n in 1:Mx
+                    loc_C[n, m, p] += wt * Float64(C[n, m, p, s, ix, jy, kz])
+                end
+            end
+        end
+    else
+        modes = st.table.modes
+        nm = st.table.n_modes
+        for patch in st.patches
+            C = grid.is_gpu ? Array(patch.C) : patch.C
+            nx, ny, nz = length(patch.rx), length(patch.ry), length(patch.rz)
+            @inbounds for kz in 1:nz, jy in 1:ny, ix in 1:nx, s in 1:nn
+                wt = w_sp[s] * vol_x
+                loc_vol += wt
+                for h in 1:nm
+                    n, m, p = modes[h]
+                    loc_C[n + 1, m + 1, p + 1] += wt * Float64(C[h, s, ix, jy, kz])
+                end
+            end
+        end
+    end
+
+    if Int(AMReX.parallel_nprocs()) > 1
+        tot_vol = Float64(AMReX.parallel_reduce_sum_real(loc_vol))
+        for idx in eachindex(loc_C)
+            loc_C[idx] = Float64(AMReX.parallel_reduce_sum_real(loc_C[idx]))
+        end
+    else
+        tot_vol = loc_vol
+    end
+    tot_vol > 1.0e-30 && (loc_C ./= tot_vol)
+    return loc_C
+end
+
+@inline function _write_proto_node!(
+        C::Array{FT, 7}, ::Nothing, s::Int, ix::Int, jy::Int, kz::Int,
+        dens::Float64, C_proto::Array{Float64, 3}, Mx::Int, My::Int, Mz::Int,
+    ) where {FT <: AbstractFloat}
+    @inbounds for p in 1:Mz, m in 1:My, n in 1:Mx
+        C[n, m, p, s, ix, jy, kz] = FT(dens * C_proto[n, m, p])
+    end
+    return nothing
+end
+
+@inline function _write_proto_node!(
+        C::Array{FT, 5}, tbl::SparseModeTable, s::Int, ix::Int, jy::Int, kz::Int,
+        dens::Float64, C_proto::Vector{Float64}, ::Int, ::Int, ::Int,
+    ) where {FT <: AbstractFloat}
+    @inbounds for h in 1:tbl.n_modes
+        C[h, s, ix, jy, kz] = FT(dens * C_proto[h])
+    end
+    return nothing
+end
+
+function _init_vdf_patch!(
+        C::Array{FT},
+        tbl::Union{Nothing, SparseModeTable},
+        C_proto,
+        grid::HermiteGrid{ND},
+        ξ::SVector{P, Float64},
+        dx::NTuple{3, Float64},
+        rx::UnitRange{Int},
+        ry::UnitRange{Int},
+        rz::UnitRange{Int},
+        sp::HermiteSpecies{FT},
+        dens_f::FD,
+    ) where {ND, FT <: AbstractFloat, P, FD}
+    Mx, My, Mz = sp.M
+    nn = P^ND
+    nx, ny, nz = length(rx), length(ry), length(rz)
+    @inbounds for kz in 1:nz, jy in 1:ny, ix in 1:nx
+        ig = first(rx) + ix - 1
+        jg = first(ry) + jy - 1
+        kg = first(rz) + kz - 1
+        for s in 1:nn
+            x, y, z = _node_xyz(grid, ξ, dx, ig, jg, kg, s)
+            dens = _eval_spatial(dens_f, x, y, z)
+            _write_proto_node!(C, tbl, s, ix, jy, kz, dens, C_proto, Mx, My, Mz)
+        end
+    end
+    return nothing
+end
+
+"""
+    init_vdf!(sim::HermiteSimulation, species_idx::Int, C_proto::AbstractArray{<:Real}; density = 1.0)
+    init_vdf!(sim::HermiteSimulation, species_idx::Int, f::Function; density = 1.0, method = :sw, kwargs...)
+    init_vdf!(sim::HermiteSimulation, species_idx::Int, vx, vy, vz, F::AbstractArray{<:Real, 3}; density = 1.0, method = :aw, kwargs...)
+    init_vdf!(sim::HermiteSimulation, species_idx::Int, v_perp, v_para, F::AbstractMatrix{<:Real}; b_hat = nothing, density = 1.0, method = :sw, kwargs...)
+
+Initialize species `species_idx` from a precomputed Hermite coefficient prototype
+`C_proto`, a 3D callable `f(vx, vy, vz)`, a 3D Cartesian table `(vx, vy, vz, F)`,
+or a 2D gyrotropic table `(v_perp, v_para, F)` (auto-inferring `b_hat` from the
+volume-weighted mean magnetic field in `sim.fields`, falling back to `(0, 0, 1)`
+when the mean field vanishes), modulated by scalar or spatial function
+`density(x, y, z)`.
+
+When `PlasmaPopulations` (or `PlasmaBO`) is loaded, `init_vdf!` also accepts
+`PlasmaPopulations.AbstractVDF`, `PlasmaPopulations.Population`, and
+`PlasmaBO.HermiteVDF`.
+"""
+function init_vdf!(
+        sim::HermiteSimulation{ND, FT, P},
+        species_idx::Int,
+        C_proto::AbstractArray{<:Real};
+        density = 1.0,
+    ) where {ND, FT, P}
+    grid = sim.grid
+    dx = AMReX.cell_sizes(grid, grid.coupling_level)
+    ξ = sim.basis_f64.ξ
+    st = sim.species_states[species_idx]
+    sp = st.species
+    tbl = st isa SparseSpeciesState ? st.table : nothing
+    C_dense = _unpack_species_coeffs(C_proto, sp)
+    proto_use = tbl === nothing ? C_dense : Float64[C_dense[n + 1, m + 1, p + 1] for (n, m, p) in tbl.modes]
+
+    for patch in st.patches
+        if grid.is_gpu
+            C_host = Array{FT}(undef, size(patch.C))
+            _init_vdf_patch!(C_host, tbl, proto_use, grid, ξ, dx, patch.rx, patch.ry, patch.rz, sp, density)
+            copyto!(patch.C, C_host)
+        else
+            _init_vdf_patch!(patch.C, tbl, proto_use, grid, ξ, dx, patch.rx, patch.ry, patch.rz, sp, density)
+        end
+    end
+    sim.rk_cache.fsal_valid[] = false
+    return sim
+end
+
+function init_vdf!(
+        sim::HermiteSimulation,
+        species_idx::Int,
+        f::Function;
+        density = 1.0,
+        method::Symbol = :sw,
+        kwargs...,
+    )
+    sp = sim.species_states[species_idx].species
+    C_proto = project_vdf(f, sp; method = method, kwargs...)
+    return init_vdf!(sim, species_idx, C_proto; density = density)
+end
+
+function init_vdf!(
+        sim::HermiteSimulation,
+        species_idx::Int,
+        vx::AbstractVector,
+        vy::AbstractVector,
+        vz::AbstractVector,
+        F::AbstractArray{<:Real, 3};
+        density = 1.0,
+        method::Symbol = :aw,
+        kwargs...,
+    )
+    sp = sim.species_states[species_idx].species
+    C_proto = project_vdf(vx, vy, vz, F, sp; method = method, kwargs...)
+    return init_vdf!(sim, species_idx, C_proto; density = density)
+end
+
+function init_vdf!(
+        sim::HermiteSimulation,
+        species_idx::Int,
+        v_perp::AbstractVector,
+        v_para::AbstractVector,
+        F::AbstractMatrix{<:Real};
+        b_hat::Union{Nothing, NTuple{3, Real}} = nothing,
+        density = 1.0,
+        method::Symbol = :sw,
+        kwargs...,
+    )
+    sp = sim.species_states[species_idx].species
+    bh = _resolve_b_hat(sim, b_hat)
+    C_proto = project_gyrotropic_vdf(v_perp, v_para, F, sp; b_hat = bh, method = method, kwargs...)
+    return init_vdf!(sim, species_idx, C_proto; density = density)
+end
+
+"""
+    to_plasma(sim::HermiteSimulation; b_hat = nothing, B0 = nothing)
+    to_plasma(sim::HermiteSimulation, ::Val{:hermite}; b_hat = nothing, B0 = nothing, N_para = nothing, N_perp = nothing)
+
+Construct a physical SI `PlasmaPopulations.Plasma` from `sim` using
+`LingXiaoBase.HermiteUnits`. Requires loading `PlasmaPopulations` (and `PlasmaBO`
+for `Val(:hermite)`).
+"""
+function to_plasma end
+
+"""
+    to_hermite_vdf(C_slice, sp::HermiteSpecies; b_hat = (0.0, 0.0, 1.0), v_scale = 1.0, ...)
+
+Convert a 3D dense or 1D sparse AW Hermite coefficient slice into a gyrotropic
+`PlasmaBO.HermiteVDF`. Requires loading `PlasmaBO` and `PlasmaPopulations`.
+"""
+function to_hermite_vdf end
+
 """
     reverse_time_state!(sim)
 

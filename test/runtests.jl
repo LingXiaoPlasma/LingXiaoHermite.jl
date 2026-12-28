@@ -16,6 +16,7 @@ try
             run_hygiene_checks(LingXiaoHermite; check_explicit_imports = false)
         end
         include("test_basis_and_hermite.jl")
+        include("test_vdf_projection.jl")
         include("test_conservation.jl")
         include("test_convergence.jl")
         include("test_whistler.jl")

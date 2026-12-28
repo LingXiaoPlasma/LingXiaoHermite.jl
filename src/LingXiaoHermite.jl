@@ -14,9 +14,9 @@ artificial collisions and optional Viriato-style hypercollisions
 module LingXiaoHermite
 
 using AMReX: AMReX, build_amrcore, cache_level_geometries, n_levels
-using LinearAlgebra: Diagonal, SymTridiagonal, eigen, ldiv!, lu!, norm
+using LinearAlgebra: Diagonal, SymTridiagonal, eigen, ldiv!, lu!, mul!, norm
 using LingXiaoBase: @_cpu_batch, AbstractAMReXGrid, AbstractCallback, AbstractPlasmaSimulation,
-    AbstractPlasmaSpecies, AbstractUnitSystem, Bit, GLLBasis, GLLMortar,
+    AbstractPlasmaSpecies, AbstractUnitSystem, Bit, GLLBasis, GLLMortar, HermiteUnits,
     LingXiaoBase, NormalizedUnits, cell_node_coord, gll_basis, gll_mortar, ndim_spatial, node_index_1d,
     node_index_2d, node_index_3d, reallocate_fields!, spatial_node_weights, step!,
     total_spatial_cells, units
@@ -29,6 +29,7 @@ using TimerOutputs: TimerOutput, @timeit
 
 include("mode_index.jl")
 include("hermite.jl")
+include("vdf_projection.jl")
 include("grid.jl")
 include("fields.jl")
 include("distribution.jl")
@@ -48,8 +49,12 @@ export AbstractModeIndexSet, TensorProductModes, TotalDegreeModes, HyperbolicCro
 export AbstractCollisionModel, NoCollisions, CubicCollisions, HyperCollisions,
     LocalMaxwellianCollisions, apply_local_maxwellian_collisions!,
     HermiteSpecies, n_hermite, maxwellian_hermite_coeff, fill_maxwellian_1d_coeffs!,
-    evaluate_vdf, build_streaming_matrices, build_collision_rates,
-    hermite_basis_transform_matrix, update_species_basis!
+    NormalizedHermites, AWHermiteFunctions, SWHermiteFunctions, fill_hermite_values!,
+    evaluate_vdf, evaluate_vdf!, build_streaming_matrices, build_collision_rates,
+    hermite_basis_transform_matrix, hermite_sw_to_aw_matrix, hermite_aw_to_sw_matrix,
+    update_species_basis!
+export maxwellian_sum_coeffs, project_vdf_1d, project_vdf, project_gyrotropic_vdf,
+    project_sw_gyrotropic_coeffs, extract_gyrotropic_sw_coeffs
 export HermiteGrid, ndim_spatial, n_levels, total_spatial_cells
 export MaxwellFields, FaceBoundary, BoundaryConfig, BodyConfig,
     fill_em_ghosts!, init_background_B!, apply_body_post_step!
@@ -64,8 +69,9 @@ export SimulationDiagnostics, compute_diagnostics, write_hermite_plotfile,
     AbstractCallback, SummaryCallback, PlotfileCallback, CheckpointCallback,
     AdaptiveBasisCallback
 export HermiteSimulation, step!, run_simulation!, init_fields!,
-    init_maxwellian!, init_whistler_1d3v!, init_tearing_2d3v!, init_orszag_tang_2d3v!,
-    reverse_time_state!, remap_species_basis!, adapt_hermite_basis!, reallocate_fields!, units
+    init_maxwellian!, init_vdf!, init_whistler_1d3v!, init_tearing_2d3v!, init_orszag_tang_2d3v!,
+    reverse_time_state!, remap_species_basis!, adapt_hermite_basis!, reallocate_fields!, units,
+    to_plasma, to_hermite_vdf
 export prolongate_dg_element!, restrict_dg_element!, HermiteAMRHierarchy,
     init_amr_fields!, init_amr_maxwellian!, regrid_hermite!,
     compute_amr_cfl_dt, step_amr!, compute_amr_diagnostics

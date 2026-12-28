@@ -24,6 +24,8 @@ LingXiaoBase = "0.1"
 LingXiaoIO = "0.1"
 LingXiaoTest = "0.1"
 MuladdMacro = "0.2"
+PlasmaBO = "0.3"
+PlasmaPopulations = "0.2, 0.3"
 PrecompileTools = "1"
 Printf = "1"
 StaticArrays = "1.9"
@@ -34,15 +36,20 @@ julia = "1.13"
 [weakdeps]
 Adapt = "79e6a3ab-5dfb-504d-930d-738a2a938a0e"
 KernelAbstractions = "63c18a36-062a-441e-b654-da1e3ab1ce7c"
+PlasmaBO = "89aa2b4b-ed13-41a6-8160-6e24b4388da4"
+PlasmaPopulations = "19fe0aba-210f-40e6-8711-72208e0968be"
 
 [extensions]
 LingXiaoHermiteKAExt = ["KernelAbstractions", "Adapt"]
+LingXiaoHermitePlasmaBOExt = ["PlasmaBO", "PlasmaPopulations"]
+LingXiaoHermitePlasmaPopulationsExt = "PlasmaPopulations"
 
 [extras]
 JLD2 = "033835bb-8acc-5ee8-8aae-3f567f8a3819"
 LingXiaoTest = "f7ba2add-ffdd-4721-8c66-500d843b2f9f"
+PlasmaPopulations = "19fe0aba-210f-40e6-8711-72208e0968be"
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 WriteVTK = "64499a7a-5c06-52f2-abe2-ccb03c286192"
 
 [targets]
-test = ["Test", "LingXiaoTest", "JLD2", "WriteVTK"]
+test = ["Test", "LingXiaoTest", "JLD2", "WriteVTK", "PlasmaPopulations"]

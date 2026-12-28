@@ -71,6 +71,13 @@ end
             _ = gll_basis(Val(P), Float64)
         end
         _ = HermiteSpecies(:e; q = -1.0, m = 1.0, Nv = (2, 2, 2), alpha = (0.2, 0.2, 0.2))
+        _ = collect(AWHermiteFunctions(0.1, 4))
+        _ = collect(SWHermiteFunctions(0.1, 4))
+        _ = hermite_sw_to_aw_matrix(5, Float64)
+        _ = hermite_aw_to_sw_matrix(5, Float64)
+        sp_pc = HermiteSpecies(:pc; q = -1.0, m = 1.0, Nv = (3, 1, 1), alpha = (0.5, 0.5, 0.5))
+        _ = maxwellian_sum_coeffs(((0.5, (0.2, 0.0, 0.0), (0.3, 0.3, 0.3)), (0.5, (-0.2, 0.0, 0.0), (0.3, 0.3, 0.3))), sp_pc)
+        _ = project_vdf_1d(v -> exp(-v * v) / sqrt(pi), 4, 0.0, 1.0; method = :sw, n_pts = 41)
         _precompile_dim(Val(1), Val(3))
         _precompile_dim(Val(2), Val(3))
         _precompile_dim(Val(3), Val(2))

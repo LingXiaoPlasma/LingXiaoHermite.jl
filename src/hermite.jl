@@ -303,30 +303,34 @@ function _maxwellian_1d_coeff(ζ::Int, V::Float64, vT::Float64, u::Float64, α::
 end
 
 """
-    fill_maxwellian_1d_coeffs!(out::AbstractVector{Float64}, M::Int, V::Float64, vT::Float64, u::Float64, α::Float64)
+    fill_maxwellian_1d_coeffs!(out::AbstractVector{T}, M::Int, V::Real, vT::Real, u::Real, α::Real)
 
 Fill `out[1:M]` with 1D AW Hermite expansion coefficients `C_k` (`k = 0:(M-1)`)
 for a Maxwellian with bulk velocity `V`, thermal velocity `vT`, shift `u`, and scale `α`.
 """
 function fill_maxwellian_1d_coeffs!(
-        out::AbstractVector{Float64},
+        out::AbstractVector{T},
         M::Int,
-        V::Float64,
-        vT::Float64,
-        u::Float64,
-        α::Float64,
-    )
+        V::Real,
+        vT::Real,
+        u::Real,
+        α::Real,
+    ) where {T <: AbstractFloat}
     M >= 1 || return out
-    δ = (V - u) / α
-    r2 = (2.0 * vT * vT) / (α * α) - 1.0
-    c0 = 1.0 / α
-    @inbounds out[1] = c0
+    Vf = Float64(V)
+    vTf = Float64(vT)
+    uf = Float64(u)
+    αf = Float64(α)
+    δ = (Vf - uf) / αf
+    r2 = (2.0 * vTf * vTf) / (αf * αf) - 1.0
+    c0 = 1.0 / αf
+    @inbounds out[1] = T(c0)
     M == 1 && return out
     c1 = sqrt(2.0) * δ * c0
-    @inbounds out[2] = c1
+    @inbounds out[2] = T(c1)
     @inbounds for k in 1:(M - 2)
         cn = sqrt(2.0 / (k + 1)) * δ * c1 + sqrt(k / (k + 1)) * r2 * c0
-        out[k + 2] = cn
+        out[k + 2] = T(cn)
         c0 = c1
         c1 = cn
     end
@@ -357,68 +361,162 @@ function maxwellian_hermite_coeff(
     return Float64(density) * cx * cy * cz
 end
 
-@inline function _step_hermite_psi(idx::Int, ξ::Float64, ψ0::Float64, prev::Float64, curr::Float64)
-    if idx == 1
-        return ψ0, 0.0, ψ0
-    elseif idx == 2
-        nxt = sqrt(2.0) * ξ * ψ0
-        return nxt, ψ0, nxt
-    else
-        k = idx - 1
-        nxt = sqrt(2.0 / k) * ξ * curr - sqrt((k - 1) / k) * prev
-        return nxt, curr, nxt
+"""
+    NormalizedHermites(ξ, N)
+
+Zero-allocation iterator yielding the normalized physicists' Hermite polynomials
+`h_n(ξ) = H_n(ξ) / √(2^n n!)` for `n = 0:N` via the three-term recurrence
+`h_{n+1}(ξ) = (√2 ξ h_n(ξ) - √n h_{n-1}(ξ)) / √(n + 1)`.
+"""
+struct NormalizedHermites{T <: AbstractFloat}
+    ξ::T
+    N::Int
+    function NormalizedHermites{T}(ξ::T, N::Int) where {T <: AbstractFloat}
+        N >= 0 || throw(ArgumentError("Hermite order N must be >= 0, got $N"))
+        return new{T}(ξ, N)
     end
 end
+NormalizedHermites(ξ::T, N::Int) where {T <: AbstractFloat} = NormalizedHermites{T}(ξ, N)
+NormalizedHermites(ξ::Real, N::Int) = NormalizedHermites(float(ξ), N)
 
-@inline function _fill_hermite_psi!(out::Vector{Float64}, ξ::Float64, M::Int)
-    M >= 1 || return out
-    ψ0 = exp(-ξ * ξ) * inv(sqrt(pi))
-    prev = 0.0
-    curr = ψ0
-    @inbounds for j in 1:M
-        ψ, prev, curr = _step_hermite_psi(j, ξ, ψ0, prev, curr)
-        out[j] = ψ
+Base.length(h::NormalizedHermites) = h.N + 1
+Base.eltype(::Type{NormalizedHermites{T}}) where {T <: AbstractFloat} = T
+
+@inline function Base.iterate(h::NormalizedHermites{T}) where {T <: AbstractFloat}
+    o = one(T)
+    return (o, (0, zero(T), o))
+end
+
+@inline function Base.iterate(
+        h::NormalizedHermites{T},
+        (n, h_prev, h_curr)::Tuple{Int, T, T},
+    ) where {T <: AbstractFloat}
+    n == h.N && return nothing
+    h_next = (sqrt(T(2)) * h.ξ * h_curr - sqrt(T(n)) * h_prev) / sqrt(T(n + 1))
+    return (h_next, (n + 1, h_curr, h_next))
+end
+
+"""
+    AWHermiteFunctions(ξ, N)
+
+Zero-allocation iterator yielding the asymmetrically-weighted (AW) Hermite basis
+functions `ψ_n(ξ) = π^(-1/2) exp(-ξ²) h_n(ξ)` for `n = 0:N`, where
+`h_n = H_n / √(2^n n!)`. Safely returns `zero(T)` in extreme tails (`isinf(ξ)` or
+after `exp(-ξ²)` underflows) without producing `0 * Inf = NaN`.
+"""
+struct AWHermiteFunctions{T <: AbstractFloat}
+    ξ::T
+    N::Int
+    function AWHermiteFunctions{T}(ξ::T, N::Int) where {T <: AbstractFloat}
+        N >= 0 || throw(ArgumentError("Hermite order N must be >= 0, got $N"))
+        return new{T}(ξ, N)
+    end
+end
+AWHermiteFunctions(ξ::T, N::Int) where {T <: AbstractFloat} = AWHermiteFunctions{T}(ξ, N)
+AWHermiteFunctions(ξ::Real, N::Int) = AWHermiteFunctions(float(ξ), N)
+
+Base.length(h::AWHermiteFunctions) = h.N + 1
+Base.eltype(::Type{AWHermiteFunctions{T}}) where {T <: AbstractFloat} = T
+
+@inline function Base.iterate(h::AWHermiteFunctions{T}) where {T <: AbstractFloat}
+    ψ0 = isinf(h.ξ) ? zero(T) : exp(-h.ξ * h.ξ) * inv(sqrt(T(pi)))
+    return (ψ0, (0, zero(T), ψ0))
+end
+
+@inline function Base.iterate(
+        h::AWHermiteFunctions{T},
+        (n, prev, curr)::Tuple{Int, T, T},
+    ) where {T <: AbstractFloat}
+    n == h.N && return nothing
+    if isinf(h.ξ) || (iszero(prev) && iszero(curr))
+        return (zero(T), (n + 1, zero(T), zero(T)))
+    end
+    nxt = (sqrt(T(2)) * h.ξ * curr - sqrt(T(n)) * prev) / sqrt(T(n + 1))
+    return (nxt, (n + 1, curr, nxt))
+end
+
+"""
+    SWHermiteFunctions(ξ, N)
+
+Zero-allocation iterator yielding the symmetrically-weighted (SW) Hermite basis
+functions `φ_n(ξ) = exp(-ξ² / 2) h_n(ξ)` for `n = 0:N`, where `h_n = H_n / √(2^n n!)`.
+Matches `PlasmaBO.WeightedHermites` when evaluated at `ξ = √2 (v - v0) / w`.
+Safely returns `zero(T)` in extreme tails (`isinf(ξ)` or after `exp(-ξ²/2)` underflows).
+"""
+struct SWHermiteFunctions{T <: AbstractFloat}
+    ξ::T
+    N::Int
+    function SWHermiteFunctions{T}(ξ::T, N::Int) where {T <: AbstractFloat}
+        N >= 0 || throw(ArgumentError("Hermite order N must be >= 0, got $N"))
+        return new{T}(ξ, N)
+    end
+end
+SWHermiteFunctions(ξ::T, N::Int) where {T <: AbstractFloat} = SWHermiteFunctions{T}(ξ, N)
+SWHermiteFunctions(ξ::Real, N::Int) = SWHermiteFunctions(float(ξ), N)
+
+Base.length(h::SWHermiteFunctions) = h.N + 1
+Base.eltype(::Type{SWHermiteFunctions{T}}) where {T <: AbstractFloat} = T
+
+@inline function Base.iterate(h::SWHermiteFunctions{T}) where {T <: AbstractFloat}
+    g = isinf(h.ξ) ? zero(T) : exp(-(h.ξ * h.ξ) / T(2))
+    return (g, (0, zero(T), g))
+end
+
+@inline function Base.iterate(
+        h::SWHermiteFunctions{T},
+        (n, prev, curr)::Tuple{Int, T, T},
+    ) where {T <: AbstractFloat}
+    n == h.N && return nothing
+    if isinf(h.ξ) || (iszero(prev) && iszero(curr))
+        return (zero(T), (n + 1, zero(T), zero(T)))
+    end
+    nxt = (sqrt(T(2)) * h.ξ * curr - sqrt(T(n)) * prev) / sqrt(T(n + 1))
+    return (nxt, (n + 1, curr, nxt))
+end
+
+"""
+    fill_hermite_values!(out::AbstractVector, iter) -> out
+
+Populate `out[1:length(iter)]` in place with values produced by a Hermite iterator
+([`NormalizedHermites`](@ref), [`AWHermiteFunctions`](@ref), or
+[`SWHermiteFunctions`](@ref)) with zero heap allocations.
+"""
+@inline function fill_hermite_values!(
+        out::AbstractVector,
+        iter::Union{NormalizedHermites, AWHermiteFunctions, SWHermiteFunctions},
+    )
+    @inbounds for (j, val) in enumerate(iter)
+        out[j] = val
     end
     return out
 end
 
 """
-    evaluate_vdf(C_slice, vx, vy, vz, sp::HermiteSpecies) -> Float64
+    evaluate_vdf(C_slice, vx, vy, vz, sp::HermiteSpecies)
 
 Reconstruct the velocity distribution function `f^s(vx, vy, vz)` from a 3D
-Hermite coefficient array `C_slice[n+1, m+1, p+1]` using Koshkarov Eq. (14).
+dense Hermite coefficient array `C_slice[n+1, m+1, p+1]` or a compressed
+sparse coefficient vector `C_vec` using Koshkarov Eq. (14). Preserves the
+promoted floating-point type of the inputs (e.g. `Float32` or `Float64`).
 """
 function evaluate_vdf(
         C_slice::AbstractArray{<:Real, 3},
         vx::Real, vy::Real, vz::Real,
         sp::HermiteSpecies,
-    )::Float64
-    ξx = (Float64(vx) - Float64(sp.u[1])) / Float64(sp.alpha[1])
-    ξy = (Float64(vy) - Float64(sp.u[2])) / Float64(sp.alpha[2])
-    ξz = (Float64(vz) - Float64(sp.u[3])) / Float64(sp.alpha[3])
+    )
+    T = float(promote_type(eltype(C_slice), typeof(vx), typeof(vy), typeof(vz), eltype(sp.u)))
+    ξx = (T(vx) - T(sp.u[1])) / T(sp.alpha[1])
+    ξy = (T(vy) - T(sp.u[2])) / T(sp.alpha[2])
+    ξz = (T(vz) - T(sp.u[3])) / T(sp.alpha[3])
     Mx, My, Mz = sp.M
-    inv_sqrt_pi = inv(sqrt(pi))
 
-    ψx0 = exp(-ξx * ξx) * inv_sqrt_pi
-    ψy0 = exp(-ξy * ξy) * inv_sqrt_pi
-    ψz0 = exp(-ξz * ξz) * inv_sqrt_pi
-
-    val = 0.0
-    ψz_prev = 0.0
-    ψz_curr = ψz0
-    @inbounds for p in 1:Mz
-        ψz, ψz_prev, ψz_curr = _step_hermite_psi(p, ξz, ψz0, ψz_prev, ψz_curr)
-        s_m = 0.0
-        ψy_prev = 0.0
-        ψy_curr = ψy0
-        for m in 1:My
-            ψy, ψy_prev, ψy_curr = _step_hermite_psi(m, ξy, ψy0, ψy_prev, ψy_curr)
-            s_n = 0.0
-            ψx_prev = 0.0
-            ψx_curr = ψx0
-            for n in 1:Mx
-                ψx, ψx_prev, ψx_curr = _step_hermite_psi(n, ξx, ψx0, ψx_prev, ψx_curr)
-                s_n += Float64(C_slice[n, m, p]) * ψx
+    val = zero(T)
+    @inbounds for (p, ψz) in enumerate(AWHermiteFunctions{T}(ξz, Mz - 1))
+        s_m = zero(T)
+        for (m, ψy) in enumerate(AWHermiteFunctions{T}(ξy, My - 1))
+            s_n = zero(T)
+            for (n, ψx) in enumerate(AWHermiteFunctions{T}(ξx, Mx - 1))
+                s_n += T(C_slice[n, m, p]) * ψx
             end
             s_m += ψy * s_n
         end
@@ -427,28 +525,139 @@ function evaluate_vdf(
     return val
 end
 
+"""
+    evaluate_vdf!(ψx, ψy, ψz, C_vec, vx, vy, vz, sp::HermiteSpecies)
+
+Zero-allocation evaluation of `f^s(vx, vy, vz)` for a compressed
+`SparseModeTable` species using caller-supplied scratch vectors `ψx`, `ψy`, `ψz`
+of lengths `sp.M`.
+"""
+function evaluate_vdf!(
+        ψx::AbstractVector{T},
+        ψy::AbstractVector{T},
+        ψz::AbstractVector{T},
+        C_vec::AbstractVector{<:Real},
+        vx::Real, vy::Real, vz::Real,
+        sp::HermiteSpecies,
+    )::T where {T <: AbstractFloat}
+    mt = sp.mode_table
+    mt === nothing && throw(
+        ArgumentError("evaluate_vdf!(..., ::AbstractVector, ...) requires a compressed SparseModeTable species")
+    )
+    Mx, My, Mz = sp.M
+    ξx = (T(vx) - T(sp.u[1])) / T(sp.alpha[1])
+    ξy = (T(vy) - T(sp.u[2])) / T(sp.alpha[2])
+    ξz = (T(vz) - T(sp.u[3])) / T(sp.alpha[3])
+
+    fill_hermite_values!(ψx, AWHermiteFunctions{T}(ξx, Mx - 1))
+    fill_hermite_values!(ψy, AWHermiteFunctions{T}(ξy, My - 1))
+    fill_hermite_values!(ψz, AWHermiteFunctions{T}(ξz, Mz - 1))
+
+    val = zero(T)
+    @inbounds for h in 1:mt.n_modes
+        n, m, p = mt.modes[h]
+        val += T(C_vec[h]) * ψx[n + 1] * ψy[m + 1] * ψz[p + 1]
+    end
+    return val
+end
+
 function evaluate_vdf(
         C_vec::AbstractVector{<:Real},
         vx::Real, vy::Real, vz::Real,
         sp::HermiteSpecies,
-    )::Float64
-    mt = sp.mode_table
-    mt === nothing && throw(ArgumentError("evaluate_vdf(::AbstractVector, ...) requires a compressed SparseModeTable species"))
+    )
+    sp.mode_table === nothing && throw(
+        ArgumentError("evaluate_vdf(::AbstractVector, ...) requires a compressed SparseModeTable species")
+    )
+    T = float(promote_type(eltype(C_vec), typeof(vx), typeof(vy), typeof(vz), eltype(sp.u)))
     Mx, My, Mz = sp.M
-    ξx = (Float64(vx) - Float64(sp.u[1])) / Float64(sp.alpha[1])
-    ξy = (Float64(vy) - Float64(sp.u[2])) / Float64(sp.alpha[2])
-    ξz = (Float64(vz) - Float64(sp.u[3])) / Float64(sp.alpha[3])
+    buf = Vector{T}(undef, Mx + My + Mz)
+    ψx = @view buf[1:Mx]
+    ψy = @view buf[(Mx + 1):(Mx + My)]
+    ψz = @view buf[(Mx + My + 1):(Mx + My + Mz)]
+    return evaluate_vdf!(ψx, ψy, ψz, C_vec, vx, vy, vz, sp)
+end
 
-    ψx = _fill_hermite_psi!(Vector{Float64}(undef, Mx), ξx, Mx)
-    ψy = _fill_hermite_psi!(Vector{Float64}(undef, My), ξy, My)
-    ψz = _fill_hermite_psi!(Vector{Float64}(undef, Mz), ξz, Mz)
+"""
+    hermite_sw_to_aw_matrix(M::Int, ::Type{FT} = Float64) -> Matrix{FT}
 
-    val = 0.0
-    @inbounds for h in 1:mt.n_modes
-        n, m, p = mt.modes[h]
-        val += Float64(C_vec[h]) * ψx[n + 1] * ψy[m + 1] * ψz[p + 1]
+Build the exact `M × M` upper-triangular conversion matrix `S` mapping normalized
+symmetrically-weighted (SW) Hermite coefficients `c` (in `h_l(√2 ξ)`) to
+asymmetrically-weighted (AW) Hermite coefficients `C` (in `h_n(ξ)`):
+
+    h_l(√2 ξ) = ∑_{n=0}^{l} S[n+1, l+1] h_n(ξ)
+
+so that for matching shift and width (`u = v0`, `α = w`),
+`e^{-ξ²} ∑_l c_l h_l(√2 ξ) = ∑_n C_n ψ_n(ξ)` with `C = (√π / α) * S * c`
+when `ψ_n(ξ) = π^(-1/2) e^{-ξ²} h_n(ξ)` (or `C = (1 / α) * S * c` for unit-density
+SW series whose prefactor already contains `π^(-1/2)`).
+
+Note: `S[n+1, n+1] = 2^(n/2)`, so converting very high SW orders amplifies
+floating-point roundoff by `2^(L/2)`.
+"""
+function hermite_sw_to_aw_matrix(M::Int, ::Type{FT} = Float64) where {FT <: AbstractFloat}
+    M >= 1 || throw(ArgumentError("Hermite mode count M must be >= 1, got $M"))
+    S = zeros(Float64, M, M)
+    @inbounds begin
+        S[1, 1] = 1.0
+        if M >= 2
+            S[2, 2] = sqrt(2.0)
+        end
+        for l in 1:(M - 2)
+            inv_sl = inv(sqrt(Float64(l + 1)))
+            sl = sqrt(Float64(l))
+            for n in 0:(l + 1)
+                tm = n > 0 ? sqrt(2.0 * n) * S[n, l + 1] : 0.0
+                tp = (n + 1) <= l ? sqrt(2.0 * (n + 1)) * S[n + 2, l + 1] : 0.0
+                tl = n <= (l - 1) ? sl * S[n + 1, l] : 0.0
+                S[n + 1, l + 2] = inv_sl * (tm + tp - tl)
+            end
+        end
     end
-    return val
+    return Matrix{FT}(S)
+end
+
+"""
+    hermite_aw_to_sw_matrix(M::Int, ::Type{FT} = Float64) -> Matrix{FT}
+
+Build the exact `M × M` upper-triangular conversion matrix `R = S⁻¹` mapping
+normalized asymmetrically-weighted (AW) Hermite coefficients (in `h_n(ξ)`) to
+symmetrically-weighted (SW) Hermite coefficients (in `h_l(√2 ξ)`):
+
+    h_n(ξ) = ∑_{l=0}^{n} R[l+1, n+1] h_l(√2 ξ)
+"""
+function hermite_aw_to_sw_matrix(M::Int, ::Type{FT} = Float64) where {FT <: AbstractFloat}
+    M >= 1 || throw(ArgumentError("Hermite mode count M must be >= 1, got $M"))
+    R = zeros(Float64, M, M)
+    @inbounds begin
+        R[1, 1] = 1.0
+        if M >= 2
+            R[2, 2] = inv(sqrt(2.0))
+        end
+        for n in 1:(M - 2)
+            inv_sn = inv(sqrt(Float64(n + 1)))
+            sn = sqrt(Float64(n))
+            for l in 0:(n + 1)
+                tm = l > 0 ? sqrt(0.5 * l) * R[l, n + 1] : 0.0
+                tp = (l + 1) <= n ? sqrt(0.5 * (l + 1)) * R[l + 2, n + 1] : 0.0
+                tn = l <= (n - 1) ? sn * R[l + 1, n] : 0.0
+                R[l + 1, n + 2] = inv_sn * (tm + tp - tn)
+            end
+        end
+    end
+    return Matrix{FT}(R)
+end
+
+# Golub-Welsch Gauss-Hermite nodes and weights for ∫ exp(-ξ²) g(ξ) dξ ≈ ∑ w_q g(ξ_q)
+function _gauss_hermite_nodes_weights(Q::Int)::Tuple{Vector{Float64}, Vector{Float64}}
+    Q >= 1 || throw(ArgumentError("Quadrature order Q must be >= 1, got $Q"))
+    Q == 1 && return ([0.0], [sqrt(pi)])
+    ev = [sqrt(0.5 * i) for i in 1:(Q - 1)]
+    F = eigen(SymTridiagonal(zeros(Q), ev))
+    nodes = F.values
+    sq_pi = sqrt(pi)
+    weights = [sq_pi * F.vectors[1, j] * F.vectors[1, j] for j in 1:Q]
+    return nodes, weights
 end
 
 """

@@ -41,27 +41,15 @@ function setup_two_stream(;
     init_fields!(sim; Ex = (x, y, z) -> -(Float64(alpha) / Float64(k)) * sin(Float64(k) * x))
 
     # Project sum of two counter-streaming Maxwellian beams at ±v0 onto the AW Hermite basis
-    st = sim.species_states[1]
-    dx = AMReX.cell_sizes(sim.grid, 0)
-    ξ = sim.basis_f64.ξ
     vT = (Float64(vth), 1.0 / sqrt(2.0), 1.0 / sqrt(2.0))
-    c_beam = [
-        0.5 * (
-            maxwellian_hermite_coeff(n, 0, 0, 1.0, (Float64(v0), 0.0, 0.0), vT, sp_e.u, sp_e.alpha) +
-                maxwellian_hermite_coeff(n, 0, 0, 1.0, (-Float64(v0), 0.0, 0.0), vT, sp_e.u, sp_e.alpha)
-        ) for n in 0:Int(Nvx)
-    ]
-    for patch in st.patches
-        C = patch.C
-        rx = patch.rx
-        @inbounds for ix in 1:length(rx), s in 1:Int(P)
-            x = cell_node_coord(sim.grid.prob_lo[1], dx[1], first(rx) + ix - 1, ξ[s])
-            pert = 1.0 + Float64(alpha) * cos(Float64(k) * x)
-            for n in 1:(Int(Nvx) + 1)
-                C[n, 1, 1, s, ix, 1, 1] = FT(pert * c_beam[n])
-            end
-        end
-    end
+    c_beam = maxwellian_sum_coeffs(
+        (
+            (0.5, (Float64(v0), 0.0, 0.0), vT),
+            (0.5, (-Float64(v0), 0.0, 0.0), vT),
+        ),
+        sp_e,
+    )
+    init_vdf!(sim, 1, c_beam; density = (x, y, z) -> 1.0 + Float64(alpha) * cos(Float64(k) * x))
     compute_moments!(sim.fields, sim.species_states, sim.grid)
     return sim
 end

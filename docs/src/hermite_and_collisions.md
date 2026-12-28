@@ -14,9 +14,38 @@ with biorthogonal basis functions $\psi_\zeta(\xi) = (\pi 2^\zeta \zeta!)^{-1/2}
 - **Kinetic energy**: depends exclusively on $C_{0,0,0}^s$, $C_{\mathbf{e}_\beta}^s$, and $C_{2\mathbf{e}_\beta}^s$.
 
 ### Shifted & Anisotropic Maxwellian Projection
-`maxwellian_hermite_coeff(n, m, p, density, V, vT, u, alpha)` evaluates the exact AW Hermite coefficients:
-- When $\alpha_\beta^s = \sqrt{2}\,v_{T\beta}^s$, it uses the closed-form Koshkarov Eq. (104) generating formula.
-- For general thermal widths $v_{T\beta}^s \ne \alpha_\beta^s / \sqrt{2}$ (e.g. off-center beams or counter-streaming two-stream distributions), it projects accurately via Gauss-Hermite quadrature.
+`maxwellian_hermite_coeff(n, m, p, density, V, vT, u, alpha)` and `fill_maxwellian_1d_coeffs!` evaluate the exact AW Hermite coefficients using the closed-form three-term recurrence (reducing to Koshkarov Eq. (104) when $\alpha_\beta^s = \sqrt{2}\,v_{T\beta}^s$, and handling general thermal widths $v_{T\beta}^s \ne \alpha_\beta^s / \sqrt{2}$ analytically via $r^2 = 2 v_{T\beta}^2 / \alpha_\beta^2 - 1$ with no quadrature error).
+
+## Hermite Iterators & SW ↔ AW Conversion
+
+`LingXiaoHermite.jl` provides zero-allocation, type-generic (`Float32`/`Float64`/`BigFloat`) three-term recurrence iterators inspired by `PlasmaBO.jl#73`:
+
+- `NormalizedHermites(ξ, N)`: $h_n(\xi) = H_n(\xi)/\sqrt{2^n n!}$
+- `AWHermiteFunctions(ξ, N)`: $\psi_n(\xi) = \pi^{-1/2} e^{-\xi^2} h_n(\xi)$ (with `isinf`/underflow guards preventing `0 * Inf = NaN` in extreme tails)
+- `SWHermiteFunctions(ξ, N)`: $\phi_n(\xi) = e^{-\xi^2/2} h_n(\xi)$ (matching `PlasmaBO.WeightedHermites` at $\xi = \sqrt{2}(v - v_0)/w$)
+
+When AW and symmetrically-weighted (SW) expansions share the same shift and $1/e$ width ($u = v_0$, $\alpha = w$), they are related by exact upper-triangular matrices built in $O(M^2)$ time:
+
+- `hermite_sw_to_aw_matrix(M, FT)`: $S$ satisfying $h_l(\sqrt{2}\xi) = \sum_{n=0}^{l} S_{n,l}\,h_n(\xi)$
+- `hermite_aw_to_sw_matrix(M, FT)`: $R = S^{-1}$ satisfying $h_n(\xi) = \sum_{l=0}^{n} R_{l,n}\,h_l(\sqrt{2}\xi)$
+
+Because $S_{n,n} = 2^{n/2}$, converting very high SW orders amplifies floating-point roundoff by $2^{L/2}$. Because $S$ is upper-triangular, truncating SW at $L = M - 1$ would omit higher-order SW modes that feed down into lower AW modes. Projection via `:sw` therefore defaults to `min(max(M - 1, M + 15), 28)` in `Float64` (`min(max(M - 1, M + 7), 14)` in `Float32`) unless overridden with `sw_order`.
+
+## General Non-Maxwellian & Tabulated VDF Projection
+
+- `maxwellian_sum_coeffs(components, sp)`: exact closed-form AW coefficients for weighted sums of shifted anisotropic Maxwellians (two-stream, beam-plasma, core-halo).
+- `project_vdf_1d(f, M, u, alpha; method=:sw)`: 1D projection using `:sw` (trapezoid SW projection + exact $S$-map), `:aw` (direct AW trapezoid), or `:gauss_hermite` (Golub–Welsch quadrature).
+- `project_vdf(vx, vy, vz, F, sp; method=:aw)`: projects a 3D Cartesian table directly on its own velocity nodes (avoiding interpolation error).
+- `project_vdf(f, sp; method=:sw)`: projects an arbitrary 3D callable `f(vx, vy, vz)` using separable contractions.
+- `project_gyrotropic_vdf`: projects a 2D gyrotropic callable or table $F[i_\perp, i_\parallel]$ (using the mirrored trapezoid rule from `PlasmaBO.jl#73`) aligned with `b_hat`.
+- `project_sw_gyrotropic_coeffs` / `extract_gyrotropic_sw_coeffs`: bidirectional conversion between normalized gyrotropic SW coefficients `c[l+1, m+1]` (`PlasmaBO.HermiteVDF` format) and 3D Cartesian AW Hermite coefficients (exact along coordinate-aligned $\hat{\mathbf{b}}$).
+- `init_vdf!(sim, species_idx, ...; density=1.0)`: initializes a species on dense, sparse, or GPU states from a prototype array, callable, 3D Cartesian table, or 2D gyrotropic table (auto-inferring `b_hat` from the volume-weighted mean magnetic field in `sim.fields`, falling back to `(0, 0, 1)` when zero).
+
+## Optional `PlasmaPopulations.jl` & `PlasmaBO.jl` Coupling
+
+Loading `PlasmaPopulations` activates `LingXiaoHermitePlasmaPopulationsExt`, enabling `init_vdf!(sim, sp_idx, vdf)` / `project_vdf(vdf, sp)` for `BiMaxwellian` (exact closed-form when axis-aligned), `CartesianGridVDF`, `GyrotropicGridVDF`, `ProductBiKappa`, `DoryGuestHarris`, `GaussianRing`, `Oriented`, and `Population`, plus `to_plasma(sim)` via `LingXiaoBase.HermiteUnits`.
+
+Loading both `PlasmaBO` and `PlasmaPopulations` additionally activates `LingXiaoHermitePlasmaBOExt`, enabling `init_vdf!(sim, sp_idx, h::HermiteVDF)`, `to_hermite_vdf(C_slice, sp; b_hat, v_scale)`, and `to_plasma(sim, Val(:hermite))` for direct dispersion analysis with `PlasmaBO.BOHH`.
 
 ## Artificial Collision Models
 

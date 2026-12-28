@@ -11,10 +11,13 @@ step!
 run_simulation!
 init_fields!
 init_maxwellian!
+init_vdf!
 init_whistler_1d3v!
 init_tearing_2d3v!
 init_orszag_tang_2d3v!
 reverse_time_state!
+to_plasma
+to_hermite_vdf
 ```
 
 ## Spatial GLL Basis & Grid
@@ -45,7 +48,21 @@ n_hermite
 build_streaming_matrices
 build_collision_rates
 maxwellian_hermite_coeff
+fill_maxwellian_1d_coeffs!
+NormalizedHermites
+AWHermiteFunctions
+SWHermiteFunctions
+fill_hermite_values!
 evaluate_vdf
+evaluate_vdf!
+hermite_sw_to_aw_matrix
+hermite_aw_to_sw_matrix
+maxwellian_sum_coeffs
+project_vdf_1d
+project_vdf
+project_gyrotropic_vdf
+project_sw_gyrotropic_coeffs
+extract_gyrotropic_sw_coeffs
 ```
 
 ## State Containers & DG Kernels
