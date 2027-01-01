@@ -61,23 +61,10 @@ function _axis_aligned_info(b::SVector{3, Float64})::Tuple{Int, Float64}
 end
 
 # Ring normalization integral A_s = ∫_0^∞ 2 χ exp(-(χ - b_s)²) dχ = exp(-b_s²) + √π b_s erfc(-b_s)
-function _ring_norm_factor(b_s::Float64)::Float64
+@inline function _ring_norm_factor(b_s::Float64)::Float64
     b_s >= 0.0 || throw(ArgumentError("b_s = vr_perp / w_perp must be >= 0, got $b_s"))
     b_s == 0.0 && return 1.0
-    x_max = b_s + 10.0
-    step = 0.05
-    n = ceil(Int, x_max / step) + 1
-    xs = range(0.0, x_max; length = n)
-    h = Float64(xs[2] - xs[1])
-    acc = 0.0
-    @inbounds for i in 1:n
-        χ = xs[i]
-        d = χ - b_s
-        val = 2.0 * χ * exp(-d * d)
-        wt = (i == 1 || i == n) ? 0.5 : 1.0
-        acc += wt * val
-    end
-    return acc * h
+    return exp(-b_s * b_s) + sqrt(pi) * b_s * erfc(-b_s)
 end
 
 @inline function _default_sw_order(M::Int, ::Type{FT} = Float64)::Int where {FT <: AbstractFloat}

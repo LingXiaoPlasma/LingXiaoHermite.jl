@@ -14,6 +14,7 @@ artificial collisions and optional Viriato-style hypercollisions
 module LingXiaoHermite
 
 using AMReX: AMReX, build_amrcore, cache_level_geometries, n_levels
+using ErrorFunctions: erfc
 using LinearAlgebra: Diagonal, SymTridiagonal, eigen, ldiv!, lu!, mul!, norm
 using LingXiaoBase: @_cpu_batch, AbstractAMReXGrid, AbstractCallback, AbstractPlasmaSimulation,
     AbstractPlasmaSpecies, AbstractUnitSystem, Bit, GLLBasis, GLLMortar, HermiteUnits,

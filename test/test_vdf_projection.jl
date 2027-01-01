@@ -221,4 +221,20 @@ using PlasmaPopulations
         d_si = compute_diagnostics(sim_si)
         @test isapprox(d_si.particle_numbers[1], 1.5 * 2π; rtol = 1.0e-12)
     end
+
+    @testset "_ring_norm_factor exact closed form" begin
+        @test LingXiaoHermite._ring_norm_factor(0.0) == 1.0
+        @test_throws ArgumentError LingXiaoHermite._ring_norm_factor(-0.1)
+        for b_s in (0.5, 1.0, 2.0, 5.0)
+            xs = range(0.0, b_s + 12.0; length = 20_001)
+            h = step(xs)
+            n = length(xs)
+            simp = sum(
+                (i == 1 || i == n ? 1.0 : (iseven(i) ? 4.0 : 2.0)) *
+                    (2.0 * x * exp(-(x - b_s)^2))
+                for (i, x) in enumerate(xs)
+            ) * (h / 3.0)
+            @test isapprox(LingXiaoHermite._ring_norm_factor(b_s), simp; rtol = 1.0e-12)
+        end
+    end
 end
